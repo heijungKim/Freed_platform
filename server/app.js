@@ -11,6 +11,8 @@ import transactionRoutes from './routes/transactions.js';
 import recordRoutes from './routes/records.js';
 import issuerRoutes from './routes/issuers.js';
 import settlementRoutes from './routes/settlements.js';
+import chargeRoutes from './routes/charges.js';
+import inboundRoutes from './routes/inbound.js';
 import statsRoutes from './routes/stats.js';
 import userRoutes from './routes/users.js';
 
@@ -29,6 +31,8 @@ export function createApp() {
 
   app.get('/api/health', (req, res) => res.json({ ok: true }));
   app.use('/api/auth', authRoutes);
+  // 법인 시스템 → 거래 통보 수신 (법인 API 키 인증, 관리자 세션 불필요)
+  app.use('/api/inbound', inboundRoutes);
   // 이하 모든 API는 관리자 로그인 필요
   app.use('/api', requireAdmin);
   app.use('/api/corporations', corporationRoutes);
@@ -38,6 +42,7 @@ export function createApp() {
   app.use('/api/transactions', transactionRoutes); // 카드 충전·사용 원장
   app.use('/api/records', recordRoutes); // 거래내역 (수동 입력)
   app.use('/api/settlements', settlementRoutes); // 정산 내역
+  app.use('/api', chargeRoutes); // 충전 요청 / 통보 수신 내역
   app.use('/api/stats', statsRoutes);
   app.use('/api/users', userRoutes);
   app.use('/api', (req, res) => res.status(404).json({ error: '존재하지 않는 API입니다.' }));

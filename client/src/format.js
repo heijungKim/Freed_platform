@@ -16,6 +16,10 @@ export const LABELS = {
   txStatus: { APPROVED: '승인', CANCELLED: '취소', FAILED: '실패' },
   role: { SUPER_ADMIN: '최고 관리자', ADMIN: '관리자', USER: '일반 사용자' },
   protection: { TRUST: '신탁', GUARANTEE: '지급보증보험', DEPOSIT: '예치' },
+  crStatus: { REQUESTED: '요청됨', COMPLETED: '충전 완료', FAILED: '실패', CANCELLED: '취소' },
+  source: { MANUAL: '수동 입력', NOTIFY: '통보' },
+  inbound: { ACCEPTED: '접수', DUPLICATE: '중복', REJECTED: '거절' },
+  mode: { ITEMS: '건별', SUMMARY: '합계' },
   settle: { PAID: '정산 완료', PARTIAL: '부분 정산', OVER: '초과 정산', UNPAID: '미정산', SCHEDULED: '정산 예정', NONE: '-' },
 };
 
@@ -24,6 +28,7 @@ const TONE = {
   CANCELLED: 'red', FAILED: 'red', CHARGE: 'blue', PAYMENT: 'violet', REFUND: 'amber',
   SUPER_ADMIN: 'violet', ADMIN: 'blue', USER: 'gray',
   TRUST: 'blue', GUARANTEE: 'violet', DEPOSIT: 'amber',
+  COMPLETED: 'green', REQUESTED: 'blue', MANUAL: 'gray', NOTIFY: 'violet', ACCEPTED: 'green', DUPLICATE: 'amber', REJECTED: 'red', ITEMS: 'blue', SUMMARY: 'gray',
   PAID: 'green', PARTIAL: 'amber', OVER: 'violet', UNPAID: 'red', SCHEDULED: 'blue', NONE: 'gray',
 };
 export const toneOf = (v) => TONE[v] || 'gray';

@@ -108,6 +108,7 @@ export default function Corporations() {
             list.reload();
           }}
         >
+          {editing.id && <CorporationApi corporation={editing} onChanged={list.reload} />}
           {editing.id && <CorporationPgs corporation={editing} />}
           {editing.id && <CorporationCards corporation={editing} />}
         </FormModal>
@@ -119,6 +120,62 @@ export default function Corporations() {
 function PgChips({ names }) {
   if (!names) return <span className="muted">미지정</span>;
   return <div className="pg-chips">{names.split(', ').map((n) => <span key={n} className="pg-chip">{n}</span>)}</div>;
+}
+
+/** 법인 수정 팝업: 거래 통보 API 연동 (API 키) */
+function CorporationApi({ corporation, onChanged }) {
+  const [info, setInfo] = useState(null);
+  const [newKey, setNewKey] = useState('');
+  const confirm = useConfirm();
+  const toast = useToast();
+  const navigate = useNavigate();
+  useEffect(() => { api.get(`/corporations/${corporation.id}`).then(setInfo).catch(() => {}); }, [corporation.id]);
+
+  const issue = async () => {
+    if (info?.api_key_prefix && !(await confirm('API 키를 재발급하면 기존 키는 즉시 사용할 수 없습니다. 재발급할까요?', { danger: true, okLabel: '재발급' }))) return;
+    try {
+      const r = await api.post(`/corporations/${corporation.id}/api-key`);
+      setInfo(r.corporation);
+      setNewKey(r.api_key);
+      onChanged?.();
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  const revoke = async () => {
+    if (!(await confirm('API 키를 폐기하면 이 법인의 통보를 더 이상 받을 수 없습니다. 폐기할까요?', { danger: true, okLabel: '폐기' }))) return;
+    try {
+      setInfo(await api.del(`/corporations/${corporation.id}/api-key`));
+      setNewKey('');
+      toast('API 키가 폐기되었습니다.');
+      onChanged?.();
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(newKey); toast('API 키가 복사되었습니다.'); } catch { toast('복사하지 못했습니다. 직접 선택해 복사하세요.', 'error'); }
+  };
+
+  return (
+    <section className="modal-section">
+      <div className="modal-section-head">
+        <h4>거래 통보 API 연동 {info && (info.api_key_prefix ? <span className="badge badge-green">연동 중</span> : <span className="badge badge-gray">미연동</span>)}</h4>
+        <div className="mini-stats">
+          {info?.api_key_prefix && <span>키 <code>fpk_{info.api_key_prefix}_…</code></span>}
+          {info?.api_key_issued_at && <span>발급 <b>{info.api_key_issued_at.slice(0, 16)}</b></span>}
+          <span>마지막 통보 <b>{info?.last_notified_at?.slice(0, 16) || '없음'}</b></span>
+        </div>
+      </div>
+      {newKey && (
+        <div className="alert alert-info" style={{ marginBottom: 10 }}>
+          <div style={{ marginBottom: 6 }}><b>새 API 키</b> — 이 화면을 닫으면 다시 볼 수 없습니다. 법인 담당자에게 안전하게 전달하세요.</div>
+          <div className="api-key-box"><code>{newKey}</code><button type="button" className="btn btn-sm" onClick={copy}>복사</button></div>
+        </div>
+      )}
+      <div className="row-actions" style={{ justifyContent: 'flex-start' }}>
+        <button type="button" className="btn btn-sm btn-primary-soft" onClick={issue}>{info?.api_key_prefix ? 'API 키 재발급' : 'API 키 발급'}</button>
+        {info?.api_key_prefix && <button type="button" className="btn btn-sm btn-ghost-danger" onClick={revoke}>키 폐기</button>}
+        <button type="button" className="btn btn-sm" onClick={() => navigate(`/charge-requests?corporation_id=${corporation.id}`)}>충전 요청 내역 보기 →</button>
+      </div>
+    </section>
+  );
 }
 
 /** 법인 수정 팝업: PG별 사용 현황 (거래내역 기준) */

@@ -6,6 +6,7 @@ import { Router } from 'express';
 import { db, tx } from '../db.js';
 import { paging, wrap, notFound, bad, dateParam, csvEscape, columnFilters, toInt } from '../util.js';
 import { allocateRecord, revertAllocation, addAllocation, updateAllocation, removeAllocation } from '../allocation.js';
+import { intake } from '../intake.js';
 
 const router = Router();
 
@@ -15,7 +16,8 @@ const ALLOC_CARDS = "(SELECT COUNT(DISTINCT card_id) FROM transactions WHERE rec
 
 const SELECT = `
   SELECT r.*, c.name AS corporation_name, p.name AS pg_name, u.name AS created_by_name,
-    ${ALLOC_COUNT} AS alloc_count, ${ALLOC_AMOUNT} AS alloc_amount, ${ALLOC_CARDS} AS alloc_cards
+    ${ALLOC_COUNT} AS alloc_count, ${ALLOC_AMOUNT} AS alloc_amount, ${ALLOC_CARDS} AS alloc_cards,
+    (SELECT COUNT(*) FROM charge_requests WHERE record_id = r.id AND status = 'FAILED') AS failed_count
   FROM tx_records r
   JOIN corporations c ON c.id = r.corporation_id
   LEFT JOIN pgs p ON p.id = r.pg_id
@@ -24,7 +26,7 @@ const SELECT = `
 const COLUMN_FILTERS = {
   record_date: 'r.record_date', corporation_name: 'c.name', pg_name: 'p.name',
   tx_count: { sql: 'r.tx_count', num: true }, total_amount: { sql: 'r.total_amount', num: true },
-  memo: 'r.memo', created_by_name: 'u.name',
+  memo: 'r.memo', created_by_name: 'u.name', source: { sql: 'r.source', exact: true }, external_id: 'r.external_id',
 };
 
 function buildFilter(q) {
@@ -143,11 +145,8 @@ router.post('/', wrap((req, res) => {
   if (!items.length) throw bad('입력할 내용이 없습니다.');
   const clean = items.map(validItem);
   const result = tx(() => clean.map((it) => {
-    const id = Number(db.prepare(`
-      INSERT INTO tx_records (record_date, corporation_id, pg_id, tx_count, total_amount, memo, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(date, it.corporation_id, pgId, it.tx_count, it.total_amount, it.memo, req.user.id).lastInsertRowid);
-    const alloc = allocate ? allocateRecord({ id, record_date: date, pg_id: pgId, ...it }, req.user.id) : null;
-    return { id, alloc };
+    const r = intake({ ...it, record_date: date, pg_id: pgId, source: 'MANUAL' }, req.user.id, { allocate, strict: true });
+    return { id: r.record_id, alloc: r.alloc };
   }));
   res.status(201).json({
     ids: result.map((r) => r.id),
@@ -175,7 +174,9 @@ router.get('/:id/allocations', wrap((req, res) => {
   }
   const corpCards = db.prepare(`SELECT k.id, k.card_no, k.holder_name, k.balance, k.limit_amount, k.status
     FROM cards k WHERE k.corporation_id = ? ORDER BY k.status = 'ACTIVE' DESC, k.id`).all(record.corporation_id);
-  res.json({ record, rows, cards: [...byCard.values()].sort((a, b) => b.amount - a.amount), corp_cards: corpCards });
+  const failed = db.prepare(`SELECT cr.*, k.card_no FROM charge_requests cr LEFT JOIN cards k ON k.id = cr.card_id
+    WHERE cr.record_id = ? AND cr.status = 'FAILED' ORDER BY cr.id`).all(id);
+  res.json({ record, rows, failed, cards: [...byCard.values()].sort((a, b) => b.amount - a.amount), corp_cards: corpCards });
 }));
 
 /** 배분 충전 개별 편집 — 입력의 거래건수/총 금액이 배분 합계로 자동 갱신됨 */

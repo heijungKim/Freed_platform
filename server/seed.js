@@ -4,6 +4,7 @@ import { hashPassword } from './auth.js';
 import { generateCardNo } from './routes/cards.js';
 import { newApprovalNo } from './ledger.js';
 import { allocateRecord } from './allocation.js';
+import { issueApiKey } from './apikeys.js';
 
 /** 사용자가 한 명도 없으면 기본 최고 관리자 계정을 생성 */
 export function ensureAdmin() {
@@ -161,6 +162,25 @@ export function seedDemo() {
     for (const r of db.prepare('SELECT * FROM tx_records WHERE record_date >= ? ORDER BY record_date, id').all(recent)) {
       try { allocateRecord(r, null); } catch { /* 미배분 */ }
     }
+    // 충전 요청 시각 = 거래 시각 (데모)
+    db.exec('UPDATE charge_requests SET requested_at = tx_at, completed_at = tx_at WHERE tx_at IS NOT NULL');
+    // 법인 API 키 (앞 3개 법인 연동 중) + 최근 14일 입력 중 연동 법인 것은 '통보'로 접수된 것으로 표시
+    for (const cid of corpIds.slice(0, 3)) issueApiKey(cid);
+    const since14 = fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 13));
+    const notifyRecs = db.prepare(`SELECT r.* FROM tx_records r WHERE r.record_date >= ? AND r.corporation_id IN (${corpIds.slice(0, 3).join(',')})`).all(since14);
+    for (const r of notifyRecs) {
+      const nid = `ERP-${r.record_date.replace(/-/g, '')}-${String(r.id).padStart(4, '0')}`;
+      db.prepare("UPDATE tx_records SET source = 'NOTIFY', external_id = ?, memo = ? WHERE id = ?").run(nid, `통보 ${nid}`, r.id);
+      db.prepare("UPDATE charge_requests SET source = 'NOTIFY' WHERE record_id = ?").run(r.id);
+      const c = db.prepare("SELECT COUNT(*) n, COUNT(CASE WHEN status='COMPLETED' THEN 1 END) ok, COUNT(CASE WHEN status='FAILED' THEN 1 END) f FROM charge_requests WHERE record_id = ?").get(r.id);
+      db.prepare(`INSERT INTO inbound_logs (corporation_id, notification_id, status, http_status, mode, tx_count, total_amount, record_id,
+        requests, completed, failed, client_ip, received_at) VALUES (?, ?, 'ACCEPTED', 201, 'SUMMARY', ?, ?, ?, ?, ?, ?, '10.0.0.' || ?, ?)`)
+        .run(r.corporation_id, nid, r.tx_count, r.total_amount, r.id, c.n, c.ok, c.f, r.corporation_id,
+          r.record_date === fmtDate(now) ? fmtDateTime(new Date(now.getTime() - rand(5, 50) * 60_000)) : `${r.record_date} 23:5${rand(0, 9)}:${pad(rand(0, 59))}`);
+    }
+    db.prepare(`INSERT INTO inbound_logs (corporation_id, notification_id, status, http_status, error, client_ip, received_at)
+      VALUES (?, 'ERP-RETRY-TEST', 'REJECTED', 400, 'total_amount 는 tx_count 이상의 정수여야 합니다.', '10.0.0.1', ?)`)
+      .run(corpIds[0], `${fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2))} 23:41:07`);
 
     // 정산 데모: 그저께까지는 D+1 오전에 전액 정산, 어제 거래는 일부 법인만 정산 (나머지 미정산)
     const yesterday = fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));

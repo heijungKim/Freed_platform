@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { db, tx } from '../db.js';
+import { issueApiKey, revokeApiKey } from '../apikeys.js';
 import { pick, requireFields, oneOf, paging, insertSql, updateSql, wrap, notFound, bad, columnFilters } from '../util.js';
 
 const router = Router();
@@ -36,7 +37,8 @@ router.get('/', wrap((req, res) => {
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const total = db.prepare(`SELECT COUNT(*) n FROM corporations c ${w}`).get(...params).n;
   const rows = db.prepare(`
-    SELECT c.*, ${CARD_COUNT} AS card_count, ${CARD_BALANCE} AS total_balance, ${PG_NAMES} AS pg_names, ${PG_IDS} AS pg_ids
+    SELECT c.id, c.name, c.biz_no, c.ceo_name, c.phone, c.email, c.address, c.contract_date, c.status, c.memo, c.created_at,
+      c.api_key_prefix, c.api_key_issued_at, ${CARD_COUNT} AS card_count, ${CARD_BALANCE} AS total_balance, ${PG_NAMES} AS pg_names, ${PG_IDS} AS pg_ids
     FROM corporations c ${w} ORDER BY c.id DESC LIMIT ? OFFSET ?`).all(...params, size, offset);
   res.json({ rows, total, page, size });
 }));
@@ -50,7 +52,25 @@ router.get('/options', (req, res) => {
     FROM corporations c ORDER BY c.name`).all());
 });
 
-const getOne = (id) => db.prepare(`SELECT c.*, ${PG_NAMES} AS pg_names, ${PG_IDS} AS pg_ids FROM corporations c WHERE c.id = ?`).get(id);
+const LAST_NOTIFIED = "(SELECT MAX(received_at) FROM inbound_logs WHERE corporation_id = c.id AND status = 'ACCEPTED')";
+const getOne = (id) => {
+  const row = db.prepare(`SELECT c.*, ${PG_NAMES} AS pg_names, ${PG_IDS} AS pg_ids, ${LAST_NOTIFIED} AS last_notified_at FROM corporations c WHERE c.id = ?`).get(id);
+  if (row) delete row.api_key_hash;
+  return row;
+};
+
+/** API 키 발급/재발급 — 원문은 이 응답에서만 확인 가능 */
+router.post('/:id/api-key', wrap((req, res) => {
+  const id = Number(req.params.id);
+  if (!db.prepare('SELECT 1 FROM corporations WHERE id = ?').get(id)) throw notFound('법인');
+  const key = issueApiKey(id);
+  res.status(201).json({ api_key: key, corporation: getOne(id) });
+}));
+
+router.delete('/:id/api-key', wrap((req, res) => {
+  revokeApiKey(Number(req.params.id));
+  res.json(getOne(Number(req.params.id)));
+}));
 
 /** 사용 PG 저장 (전체 교체) */
 function savePgs(corpId, pgIds) {

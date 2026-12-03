@@ -13,6 +13,7 @@ import transactionRoutes from '../../../server/routes/transactions.js';
 import recordRoutes from '../../../server/routes/records.js';
 import issuerRoutes from '../../../server/routes/issuers.js';
 import settlementRoutes from '../../../server/routes/settlements.js';
+import chargeRoutes from '../../../server/routes/charges.js';
 import statsRoutes from '../../../server/routes/stats.js';
 import userRoutes from '../../../server/routes/users.js';
 
@@ -24,6 +25,9 @@ const MOUNTS = [
   ['/api/transactions', transactionRoutes],
   ['/api/records', recordRoutes],
   ['/api/settlements', settlementRoutes],
+  ['/api/charge-requests', chargeRoutes, '/charge-requests'],
+  ['/api/inbound-logs', chargeRoutes, '/inbound-logs'],
+  ['/api/notifications', chargeRoutes, '/notifications'],
   ['/api/stats', statsRoutes],
   ['/api/users', userRoutes],
 ];
@@ -121,7 +125,7 @@ export async function handle(method, url, body) {
       const mount = MOUNTS.find(([p]) => path === p || path.startsWith(`${p}/`));
       if (!mount) return { status: 404, body: { error: '존재하지 않는 API입니다.' } };
       [, router] = mount;
-      sub = path.slice(mount[0].length) || '/';
+      sub = (mount[2] || '') + (path.slice(mount[0].length) || (mount[2] ? '' : '/'));
       handlers.push(requireAdmin); // 이하 모든 API는 관리자 로그인 필요 (server/app.js 와 동일)
     }
 

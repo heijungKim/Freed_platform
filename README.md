@@ -44,7 +44,56 @@ https://heijungkim.github.io/Freed_platform/ — 설치 없이 링크로 바로 
 | 집계 | 기간별 KPI, 일별/월별 추이 차트, 법인별·PG별 집계 |
 | 사용자 관리 | 계정 생성·수정·삭제, 권한 지정, 비밀번호 초기화 (최고 관리자 전용) |
 
-## 로그인 / 권한
+## 업무 흐름
+
+```
+법인 등록 (API 키 발급)
+  └─ 거래 접수 ─┬─ ① 관리자 수동 입력 (거래내역 > + 거래 입력)
+               └─ ② 법인 시스템 API 통보 (실시간)
+       ↓ 접수 즉시
+  충전 요청: 거래 1건 → 법인에 할당된 선불카드 1장에 해당 금액 충전 요청
+       ↓
+  선불사업자 충전 처리 → 충전 완료 / 실패(재시도)
+       ↓
+  충전 요청 내역·통보 수신 내역 실시간 확인 → 정산 내역 (D+1)
+```
+
+### 거래 통보 API
+
+```
+POST /api/inbound/v1/transactions
+Authorization: Bearer fpk_xxxxxxxxxx_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx   (또는 X-API-Key)
+Content-Type: application/json
+```
+
+건별 통보 (권장)
+
+```json
+{
+  "notification_id": "ERP-20261203-0001",
+  "tx_date": "2026-12-03",
+  "pg_code": "NURIPG",
+  "transactions": [
+    { "approval_no": "A1001", "approved_at": "2026-12-03 09:12:30", "merchant_name": "GS25 역삼점", "amount": 4500 },
+    { "approval_no": "A1002", "approved_at": "2026-12-03 12:40:05", "merchant_name": "카카오T 택시", "amount": 23000 }
+  ]
+}
+```
+
+합계 통보: `{ "notification_id": "...", "tx_date": "2026-12-03", "tx_count": 30, "total_amount": 3000000 }`
+
+| 응답 | 의미 |
+|---|---|
+| 201 `{ record_id, requests, completed, failed, amount }` | 접수, 충전 요청 생성 |
+| 200 `{ duplicate: true }` | 같은 `notification_id` 재전송 (다시 처리하지 않음) |
+| 400 | 형식 오류 |
+| 401 | API 키 없음/불일치 |
+
+- API 키: 법인 관리 → 법인 → **API 연동**에서 발급 (원문은 발급 시 1회만 표시, DB에는 해시만 저장)
+- 카드 미발급·한도 초과 등으로 충전하지 못한 건도 통보는 접수되고 충전 요청이 **실패**로 남음 → 충전 요청 화면에서 재시도
+- 모든 수신 시도(접수/중복/거절)는 **통보 수신 내역**에 기록
+
+
 
 - **최고 관리자(SUPER_ADMIN)**, **관리자(ADMIN)** 만 로그인할 수 있습니다. **일반 사용자(USER)** 와 비활성 계정은 로그인이 거부됩니다.
 - 모든 `/api/*` 요청은 서버에서 관리자 세션을 검사합니다 (HttpOnly · SameSite=Strict 쿠키, 8시간 슬라이딩 만료).

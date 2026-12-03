@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { useList, useOptions } from '../hooks.js';
-import { DataTable, FormModal, Modal, PageHeader, Pagination, StatCard, useConfirm, useToast } from '../components/ui.jsx';
+import { Badge, DataTable, FormModal, Modal, PageHeader, Pagination, StatCard, useConfirm, useToast } from '../components/ui.jsx';
 import { daysAgo, fmtCard, num, today, won } from '../format.js';
 
 /** 이번 달 1일 */
@@ -336,6 +336,8 @@ function RecordList({ range, pgs, corps, version, onChanged, corporationId, comp
 
   const columns = [
     { key: 'record_date', label: '거래일', filter: true },
+    { key: 'source', label: '출처', filter: [{ value: 'MANUAL', label: '수동 입력' }, { value: 'NOTIFY', label: '통보' }],
+      render: (r) => <span title={r.external_id || ''}><Badge value={r.source} kind="source" /></span> },
     ...(corporationId ? [] : [{ key: 'corporation_name', label: '법인', filter: true }]),
     { key: 'pg_name', label: 'PG', filter: true, render: (r) => r.pg_name || '-' },
     { key: 'tx_count', label: '거래건수', align: 'right', filter: true, render: (r) => `${num(r.tx_count)}건` },
@@ -557,6 +559,9 @@ function EntryModal({ corps, pgs, defaultCorpId, onClose, onSaved }) {
 
 /* ---------- 카드 배분 표시 ---------- */
 function AllocBadge({ r }) {
+  if (r.failed_count) {
+    return <span className="badge badge-red" title="충전 요청 실패 건이 있습니다">완료 {num(r.alloc_count)} · 실패 {num(r.failed_count)}</span>;
+  }
   if (!r.alloc_count) return <span className="muted">미배분</span>;
   const ok = r.alloc_count === r.tx_count && r.alloc_amount === r.total_amount;
   return (
@@ -630,7 +635,7 @@ function AllocationModal({ record: initial, onClose, onEdit, onDelete, onChanged
     >
       {error && <div className="alert">{error}</div>}
       <div className="stat-grid" style={{ marginBottom: 12 }}>
-        <StatCard label="입력" value={`${num(record.tx_count)}건`} sub={`${won(record.total_amount)}${record.pg_name ? ` · ${record.pg_name}` : ''}`} />
+        <StatCard label={record.source === 'NOTIFY' ? '통보 접수' : '입력'} value={`${num(record.tx_count)}건`} sub={`${won(record.total_amount)}${record.pg_name ? ` · ${record.pg_name}` : ''}${record.external_id ? ` · ${record.external_id}` : ''}`} />
         <StatCard label="배분 결과" value={`${num(rows.length)}건`} sub={won(sum)} tone={data ? (ok ? 'green' : 'amber') : undefined} />
         <StatCard label="배분 카드" value={`${num(data?.cards.length || 0)}장`} />
         <StatCard label="건당 평균" value={rows.length ? won(Math.round(sum / rows.length)) : '-'}
@@ -641,7 +646,22 @@ function AllocationModal({ record: initial, onClose, onEdit, onDelete, onChanged
           이 입력은 카드에 배분되지 않았습니다. &apos;입력 수정&apos;에서 자동 배분을 선택하거나, 아래 &apos;충전 추가&apos;로 직접 넣을 수 있습니다.
         </div>
       )}
-      {data && rows.length > 0 && !ok && <div className="alert">입력값과 배분 결과가 다릅니다.</div>}
+      {data?.failed?.length > 0 && (
+        <div className="alert">
+          <b>충전 요청 실패 {num(data.failed.length)}건 · {won(data.failed.reduce((x, f) => x + f.amount, 0))}</b>
+          <ul className="fail-list">
+            {data.failed.map((f) => (
+              <li key={f.id}>
+                {f.tx_at?.slice(11, 16) || ''} {f.merchant_name || '-'} {won(f.amount)} — {f.fail_reason}
+                <button className="btn btn-sm" onClick={async () => {
+                  try { await api.post(`/charge-requests/${f.id}/retry`, {}); changed('재시도하여 충전 완료되었습니다.'); } catch (e) { toast(e.message, 'error'); }
+                }}>재시도</button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {data && rows.length > 0 && !ok && !data?.failed?.length && <div className="alert">입력값과 배분 결과가 다릅니다.</div>}
 
       <div className="modal-section-head">
         <div className="seg">

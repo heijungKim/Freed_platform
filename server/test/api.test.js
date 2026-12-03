@@ -366,6 +366,106 @@ test('정산 내역 (D+1)', async () => {
   assert.equal((await call('GET', '/settlements/summary?date=2031-05-10')).body.rows.find((x) => x.corporation_id === corp.id).status, 'SCHEDULED');
 });
 
+test('통보 수신 → 충전 요청 (실시간 흐름)', async () => {
+  const send = async (key, body) => {
+    const r = await fetch(base + '/inbound/v1/transactions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  const issuer = (await call('GET', '/issuers/options')).body.find((i) => i.status === 'ACTIVE');
+  const corp = (await call('POST', '/corporations', { name: '통보법인', biz_no: '121-21-21212', status: 'ACTIVE' })).body;
+
+  // API 키 발급 (원문은 1회만)
+  const k = await call('POST', `/corporations/${corp.id}/api-key`);
+  assert.equal(k.status, 201);
+  assert.match(k.body.api_key, /^fpk_[0-9a-f]{10}_[0-9a-f]{32}$/);
+  assert.equal(k.body.corporation.api_key_hash, undefined);
+  const key = k.body.api_key;
+
+  // 인증 실패
+  assert.equal((await send(null, { notification_id: 'x' })).status, 401);
+  assert.equal((await send(key.slice(0, -1) + '0', { notification_id: 'x' })).status, 401);
+
+  // 카드 없는 상태에서 통보 → 접수는 되고 충전 요청은 실패로 남음
+  const items = [
+    { approval_no: 'A1', approved_at: '2031-06-01 09:10:00', merchant_name: 'GS25 역삼점', amount: 4500 },
+    { approval_no: 'A2', approved_at: '2031-06-01 12:30:00', merchant_name: '한솥도시락 마포점', amount: 8900 },
+    { approval_no: 'A3', approved_at: '2031-06-01 19:05:00', merchant_name: '카카오T 택시', amount: 23000 },
+  ];
+  let r = await send(key, { notification_id: 'N-001', tx_date: '2031-06-01', transactions: items });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.requests, 3);
+  assert.equal(r.body.failed, 3);
+  assert.equal(r.body.amount, 36400);
+
+  // 중복 통보 → 다시 처리하지 않음
+  r = await send(key, { notification_id: 'N-001', tx_date: '2031-06-01', transactions: items });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.duplicate, true);
+
+  // 카드 발급 후 실패 건 일괄 재시도 → 충전 완료, 카드 잔액 증가
+  await call('POST', '/cards/bulk', { issuer_id: issuer.id, corporation_id: corp.id, quantity: 3, holder_prefix: 'N' });
+  const retry = await call('POST', '/charge-requests/retry-failed', { corporation_id: corp.id });
+  assert.equal(retry.body.completed, 3);
+  const cards = (await call('GET', `/cards?corporation_id=${corp.id}`)).body;
+  assert.equal(cards.totalBalance, 36400);
+
+  // 건별 통보: 가맹점·시각 그대로 충전 요청
+  const list = (await call('GET', `/charge-requests?corporation_id=${corp.id}&size=50`)).body;
+  assert.equal(list.total, 3);
+  assert.equal(list.summary.completed, 3);
+  assert.equal(list.summary.notify, 3);
+  const a2 = list.rows.find((x) => x.external_ref === 'A2');
+  assert.equal(a2.merchant_name, '한솥도시락 마포점');
+  assert.equal(a2.tx_at, '2031-06-01 12:30:00');
+  assert.equal(a2.status, 'COMPLETED');
+  assert.match(a2.request_no, /^CR-\d{8}-\d{6}$/);
+  assert.equal(a2.notification_id, 'N-001');
+
+  // 합계 통보
+  const before = list.max_id;
+  r = await send(key, { notification_id: 'N-002', tx_date: '2031-06-02', tx_count: 7, total_amount: 210000 });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.completed, 7);
+  const live = (await call('GET', `/charge-requests/live?after_id=${before}`)).body;
+  assert.equal(live.new_count, 7);
+  assert.equal(live.new_amount, 210000);
+
+  // 검증 오류 → 400 + 로그
+  assert.equal((await send(key, { notification_id: 'N-003', tx_count: 3, total_amount: 2 })).status, 400);
+  assert.equal((await send(key, { notification_id: 'N-004', transactions: [{ amount: -1 }] })).status, 400);
+  assert.equal((await send(key, { tx_count: 1, total_amount: 1000 })).status, 400);
+  const logs = (await call('GET', `/inbound-logs?corporation_id=${corp.id}`)).body;
+  const st = logs.rows.map((l) => l.status);
+  assert.equal(st.filter((x) => x === 'ACCEPTED').length, 2);
+  assert.equal(st.filter((x) => x === 'DUPLICATE').length, 1);
+  assert.equal(st.filter((x) => x === 'REJECTED').length, 3);
+
+  // 거래내역에는 '통보' 출처로 기록
+  const recs = (await call('GET', `/records?corporation_id=${corp.id}&from=2031-06-01&to=2031-06-30`)).body;
+  assert.equal(recs.total, 2);
+  assert.ok(recs.rows.every((x) => x.source === 'NOTIFY'));
+
+  // 관리자 테스트 통보 (같은 처리 경로)
+  const t = await call('POST', '/notifications/test', { corporation_id: corp.id, mode: 'ITEMS', count: 5 });
+  assert.equal(t.status, 201);
+  assert.ok(t.body.requests >= 1);
+  assert.equal(t.body.completed + t.body.failed, t.body.requests);
+
+  // 수동 입력도 충전 요청으로 기록
+  const m = await call('POST', '/records', { record_date: '2031-06-03', items: [{ corporation_id: corp.id, tx_count: 4, total_amount: 40000 }] });
+  assert.equal(m.status, 201);
+  const manual = (await call('GET', `/charge-requests?corporation_id=${corp.id}&source=MANUAL`)).body;
+  assert.equal(manual.total, 4);
+
+  // 키 폐기 → 인증 실패
+  await call('DELETE', `/corporations/${corp.id}/api-key`);
+  assert.equal((await send(key, { notification_id: 'N-005', tx_count: 1, total_amount: 1000 })).status, 401);
+});
+
 test('법인 사용 PG', async () => {
   const corp = (await call('GET', '/corporations?f_name=' + encodeURIComponent('테스트법인'))).body.rows[0];
   const pgs = (await call('GET', '/pgs/options')).body;
