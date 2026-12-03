@@ -22,7 +22,7 @@ const SELECT = `
 
 const COLUMN_FILTERS = {
   requested_at: 'cr.requested_at', corporation_name: 'c.name', issuer_name: 'i.name', card_no: 'k.card_no',
-  holder_name: 'k.holder_name', merchant_name: 'cr.merchant_name', amount: { sql: 'cr.amount', num: true },
+  holder_name: 'k.holder_name', merchant_name: 'cr.merchant_name', tx_at: 'COALESCE(cr.tx_at, cr.requested_at)', amount: { sql: 'cr.amount', num: true },
   status: { sql: 'cr.status', exact: true }, source: { sql: 'cr.source', exact: true }, fail_reason: 'cr.fail_reason',
   notification_id: 'r.external_id', request_no: "('CR-' || replace(substr(cr.requested_at,1,10),'-','') || '-' || substr('000000' || cr.id, -6))",
 };
@@ -34,6 +34,9 @@ function filter(q) {
   const to = dateParam(q.to, '종료일');
   if (from) { where.push('cr.requested_at >= ?'); params.push(`${from} 00:00:00`); }
   if (to) { where.push('cr.requested_at <= ?'); params.push(`${to} 23:59:59`); }
+  const txDate = dateParam(q.tx_date, '거래일');
+  if (txDate) { where.push('substr(COALESCE(cr.tx_at, cr.requested_at), 1, 10) = ?'); params.push(txDate); }
+  if (q.exclude_cancelled === '1' || q.exclude_cancelled === 'true') where.push("cr.status != 'CANCELLED'");
   for (const k of ['corporation_id', 'status', 'source', 'record_id']) {
     if (q[k]) { where.push(`cr.${k} = ?`); params.push(q[k]); }
   }
@@ -57,9 +60,44 @@ router.get('/charge-requests', wrap((req, res) => {
       COUNT(CASE WHEN cr.status='REQUESTED' THEN 1 END) AS pending,
       COUNT(CASE WHEN cr.source='NOTIFY' THEN 1 END) AS notify,
       COUNT(DISTINCT cr.card_id) AS cards ${base}`).get(...params);
-  const rows = db.prepare(`${SELECT} ${w} ORDER BY cr.id DESC LIMIT ? OFFSET ?`).all(...params, size, offset).map(withNo);
+  const order = req.query.order === 'tx_at' ? 'COALESCE(cr.tx_at, cr.requested_at) DESC, cr.id DESC' : 'cr.id DESC';
+  const rows = db.prepare(`${SELECT} ${w} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...params, size, offset).map(withNo);
   const maxId = db.prepare('SELECT COALESCE(MAX(id),0) m FROM charge_requests').get().m;
   res.json({ rows, total, page, size, summary, max_id: maxId });
+}));
+
+/**
+ * 1일 단위 거래 현황 (거래내역 일별 실시간 화면)
+ * 거래일(tx_at 기준) 하루의 법인별 건수·금액, 시간대별 분포, 합계
+ */
+router.get('/charge-requests/day', wrap((req, res) => {
+  const date = dateParam(req.query.date, '거래일');
+  if (!date) throw bad('거래일을 입력해 주세요.');
+  const corpCond = req.query.corporation_id ? 'AND cr.corporation_id = ?' : '';
+  const args = req.query.corporation_id ? [date, req.query.corporation_id] : [date];
+  const base = `FROM charge_requests cr WHERE substr(COALESCE(cr.tx_at, cr.requested_at), 1, 10) = ? AND cr.status != 'CANCELLED'`;
+  const summary = db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(cr.amount),0) AS amount,
+      COUNT(CASE WHEN cr.status='COMPLETED' THEN 1 END) AS completed,
+      COALESCE(SUM(CASE WHEN cr.status='COMPLETED' THEN cr.amount END),0) AS completed_amount,
+      COUNT(CASE WHEN cr.status='FAILED' THEN 1 END) AS failed,
+      COUNT(CASE WHEN cr.source='NOTIFY' THEN 1 END) AS notify,
+      COUNT(DISTINCT cr.card_id) AS cards, COUNT(DISTINCT cr.merchant_name) AS merchants,
+      MAX(COALESCE(cr.tx_at, cr.requested_at)) AS last_at ${base} ${corpCond}`).get(...args);
+  const hourly = Array.from({ length: 24 }, () => ({ count: 0, amount: 0 }));
+  for (const h of db.prepare(`SELECT CAST(substr(COALESCE(cr.tx_at, cr.requested_at), 12, 2) AS INTEGER) AS h,
+      COUNT(*) AS c, SUM(cr.amount) AS a ${base} ${corpCond} GROUP BY h`).all(...args)) {
+    if (h.h >= 0 && h.h < 24) hourly[h.h] = { count: h.c, amount: h.a };
+  }
+  const corporations = db.prepare(`SELECT c.id AS corporation_id, c.name AS corporation_name, c.status,
+      COUNT(cr.id) AS count, COALESCE(SUM(cr.amount),0) AS amount,
+      COUNT(CASE WHEN cr.status='FAILED' THEN 1 END) AS failed,
+      MAX(COALESCE(cr.tx_at, cr.requested_at)) AS last_at
+    FROM corporations c
+    LEFT JOIN charge_requests cr ON cr.corporation_id = c.id AND cr.status != 'CANCELLED'
+      AND substr(COALESCE(cr.tx_at, cr.requested_at), 1, 10) = ?
+    GROUP BY c.id ORDER BY amount DESC, c.name`).all(date);
+  const maxId = db.prepare('SELECT COALESCE(MAX(id),0) m FROM charge_requests').get().m;
+  res.json({ date, summary, hourly, corporations, max_id: maxId });
 }));
 
 /** 실시간 확인용: after_id 이후 새 충전 요청 수 / 최신 id */

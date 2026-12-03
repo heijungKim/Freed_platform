@@ -22,6 +22,8 @@ export default function Transactions() {
   const [period, setPeriod] = useState({ from: monthStart(), to: today(), pg_id: '' });
   const range = { ...period, corporation_id: corpId };
   const setRange = (fn) => setPeriod((p) => { const n = fn(p); return { from: n.from, to: n.to, pg_id: n.pg_id }; });
+  const [mode, setMode] = useState('day'); // day: 일별 실시간 | period: 기간 조회
+  const [dayDate, setDayDate] = useState(today());
   const [view, setView] = useState('summary'); // summary | list | items
   const [corps] = useOptions('/corporations/options');
   const [pgs] = useOptions('/pgs/options');
@@ -50,7 +52,8 @@ export default function Transactions() {
 
   const exportCsv = async () => {
     try {
-      if (view === 'items') await api.download('/transactions/export.csv', { ...range, records_only: 1 }, 'transaction_items.csv');
+      if (mode === 'day') await api.download('/charge-requests/export.csv', { tx_date: dayDate, corporation_id: corpId, exclude_cancelled: 1 }, 'day_transactions.csv');
+      else if (view === 'items') await api.download('/transactions/export.csv', { ...range, records_only: 1 }, 'transaction_items.csv');
       else await api.download('/records/export.csv', range, 'tx_records.csv');
     } catch (e) { toast(e.message, 'error'); }
   };
@@ -68,12 +71,34 @@ export default function Transactions() {
         desc="법인별 거래건수와 총 금액을 입력하면 법인 선불카드에 건별 거래(가맹점·금액)로 나눠 기록됩니다."
         actions={(
           <>
-            <button className="btn" onClick={exportCsv}>{view === 'items' ? '건별 CSV' : 'CSV 다운로드'}</button>
+            <button className="btn" onClick={exportCsv}>{mode === 'day' ? `${dayDate} CSV` : view === 'items' ? '건별 CSV' : 'CSV 다운로드'}</button>
             <button className="btn btn-primary" onClick={() => setEntering(true)}>+ 거래 입력</button>
           </>
         )}
       />
 
+      <div className="mode-switch" role="tablist" aria-label="보기 방식">
+        <button type="button" role="tab" aria-selected={mode === 'day'} className={mode === 'day' ? 'on' : ''} onClick={() => setMode('day')}>
+          <strong>일별 실시간</strong><small>하루 단위 · 건별 거래 · 자동 갱신</small>
+        </button>
+        <button type="button" role="tab" aria-selected={mode === 'period'} className={mode === 'period' ? 'on' : ''} onClick={() => setMode('period')}>
+          <strong>기간 조회</strong><small>법인별·일자별 합계 · 입력 내역</small>
+        </button>
+      </div>
+
+      {mode === 'day' ? (
+        <DayLive
+          date={dayDate}
+          setDate={setDayDate}
+          corpId={corpId}
+          selectCorp={selectCorp}
+          corps={corps}
+          pgs={pgs}
+          version={version}
+          onChanged={refresh}
+        />
+      ) : (
+      <>
       <div className="corp-tabs" role="tablist" aria-label="법인 선택">
         <button type="button" role="tab" aria-selected={!corpId} className={`corp-tab ${!corpId ? 'on' : ''}`} onClick={() => selectCorp('')}>
           전체 법인 <span className="cnt">{won(byCorp?.summary?.total_amount)}</span>
@@ -139,6 +164,8 @@ export default function Transactions() {
         {view === 'list' && <RecordList key={corpId} range={range} pgs={pgs} corps={corps} version={version} onChanged={refresh} corporationId={corpId} />}
         {view === 'items' && <ItemList key={corpId} range={range} version={version} onChanged={refresh} corpSelected={Boolean(corpId)} pgs={pgs} corps={corps} />}
       </div>
+      </>
+      )}
 
       {entering && (
         <EntryModal
@@ -163,6 +190,205 @@ export default function Transactions() {
           onChanged={refresh}
         />
       )}
+    </>
+  );
+}
+
+/* ---------- 일별 실시간 (하루 · 법인별 · 건별) ---------- */
+const POLL_MS = 3000;
+const shiftDay = (date, n) => {
+  const [y, m, d] = date.split('-').map(Number);
+  const t = new Date(y, m - 1, d + n);
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+};
+const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+const weekday = (date) => { const [y, m, d] = date.split('-').map(Number); return WEEK[new Date(y, m - 1, d).getDay()]; };
+
+function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onChanged }) {
+  const [day, setDay] = useState(null);
+  const [live, setLive] = useState(true);
+  const [lastCheck, setLastCheck] = useState(null);
+  const [highlightAfter, setHighlightAfter] = useState(0);
+  const [tick, setTick] = useState(0); // 실시간 갱신 신호 (현재 필터로 다시 조회)
+  const [viewing, setViewing] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const maxIdRef = React.useRef(null);
+  const toast = useToast();
+  const confirm = useConfirm();
+  const isToday = date === today();
+  const list = useList('/charge-requests', { tx_date: date, corporation_id: corpId, exclude_cancelled: 1, order: 'tx_at' }, 100);
+
+  const loadDay = useCallback(() => {
+    api.get('/charge-requests/day', { date }).then((d) => { setDay(d); if (maxIdRef.current === null) maxIdRef.current = d.max_id; }).catch(() => {});
+  }, [date]);
+  useEffect(() => { loadDay(); }, [loadDay, version]);
+  useEffect(() => {
+    list.applyFilter('tx_date', date);
+    list.applyFilter('corporation_id', corpId);
+    setHighlightAfter(0);
+  }, [date, corpId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (version) list.reload(); }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (tick) list.reload(); }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 실시간: 새 충전 요청(거래)이 생기면 그날 현황·목록 갱신
+  const poll = useCallback(async () => {
+    try {
+      const r = await api.get('/charge-requests/live', { after_id: maxIdRef.current ?? 0 });
+      setLastCheck(new Date());
+      if (maxIdRef.current === null) { maxIdRef.current = r.max_id; return; }
+      if (r.max_id > maxIdRef.current) {
+        setHighlightAfter(maxIdRef.current);
+        maxIdRef.current = r.max_id;
+        loadDay();
+        setTick((t) => t + 1);
+        if (isToday && r.new_count) toast(`새 거래 ${num(r.new_count)}건 · ${won(r.new_amount)}`);
+      }
+    } catch { /* 다음 주기 */ }
+  }, [isToday, loadDay]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!live) return undefined;
+    poll();
+    const t = setInterval(poll, POLL_MS);
+    return () => clearInterval(t);
+  }, [live, poll]);
+
+  const corpRows = (day?.corporations || []).filter((c) => c.status === 'ACTIVE' || c.count > 0 || String(c.corporation_id) === corpId);
+  const sel = corpRows.find((c) => String(c.corporation_id) === corpId);
+  const s = day?.summary || {};
+  // 법인 선택 시 KPI 는 그 법인 기준
+  const k = sel ? { count: sel.count, amount: sel.amount, failed: sel.failed, last_at: sel.last_at } : s;
+  const hourly = day?.hourly || [];
+  const nowHour = new Date().getHours();
+  const maxH = Math.max(1, ...hourly.map((h) => h.amount));
+  // 선택 법인의 시간대 분포는 목록 대신 서버 day 를 법인으로 다시 요청
+  const [corpHourly, setCorpHourly] = useState(null);
+  useEffect(() => {
+    if (!corpId) { setCorpHourly(null); return; }
+    api.get('/charge-requests/day', { date, corporation_id: corpId }).then((d) => setCorpHourly(d.hourly)).catch(() => {});
+  }, [date, corpId, day]);
+  const bars = corpHourly || hourly;
+  const maxBar = Math.max(1, ...bars.map((h) => h.amount));
+
+  const removeRecord = async (r) => {
+    if (!(await confirm(`${r.record_date} ${r.corporation_name} 입력(${num(r.tx_count)}건 / ${won(r.total_amount)})을 삭제할까요?\n카드 거래도 함께 취소됩니다.`, { danger: true, okLabel: '삭제' }))) return false;
+    try { await api.del(`/records/${r.id}`); toast('삭제되었습니다.'); onChanged(); return true; } catch (e) { toast(e.message, 'error'); return false; }
+  };
+
+  return (
+    <>
+      <div className="day-head card">
+        <div className="day-nav big">
+          <button className="btn btn-sm" onClick={() => setDate(shiftDay(date, -1))}>‹ 이전 날</button>
+          <div className="day-title">
+            <strong>{date} ({weekday(date)})</strong>
+            {isToday ? <span className="badge badge-green">오늘</span> : <span className="muted">지난 거래일</span>}
+          </div>
+          <button className="btn btn-sm" onClick={() => setDate(shiftDay(date, 1))} disabled={isToday}>다음 날 ›</button>
+          <input type="date" value={date} max={today()} onChange={(e) => e.target.value && setDate(e.target.value)} />
+          {!isToday && <button className="btn btn-sm btn-primary-soft" onClick={() => setDate(today())}>오늘로</button>}
+        </div>
+        <div className={`live-inline ${live ? 'on' : ''}`}>
+          <span className="live-dot" aria-hidden />
+          <span>{live ? '실시간' : '일시정지'}</span>
+          <small className="muted">{lastCheck ? lastCheck.toLocaleTimeString('ko-KR') : ''}</small>
+          <button className="btn btn-sm" onClick={() => setLive((v) => !v)}>{live ? '일시정지' : '다시 시작'}</button>
+        </div>
+      </div>
+
+      <div className="corp-tabs" role="tablist" aria-label="법인 선택">
+        <button type="button" role="tab" aria-selected={!corpId} className={`corp-tab ${!corpId ? 'on' : ''}`} onClick={() => selectCorp('')}>
+          전체 법인 <span className="cnt">{num(s.count)}건 · {won(s.amount)}</span>
+        </button>
+        {corpRows.map((c) => (
+          <button key={c.corporation_id} type="button" role="tab" aria-selected={String(c.corporation_id) === corpId}
+            className={`corp-tab ${String(c.corporation_id) === corpId ? 'on' : ''} ${c.status !== 'ACTIVE' ? 'inactive' : ''}`}
+            onClick={() => selectCorp(c.corporation_id)}>
+            {c.corporation_name} <span className={`cnt ${c.failed ? 'cnt-warn' : ''}`}>{num(c.count)}건{c.count ? ` · ${won(c.amount)}` : ''}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="stat-grid">
+        <StatCard label={`${sel ? `${sel.corporation_name} · ` : ''}${isToday ? '오늘' : date} 거래`} value={`${num(k.count)}건`} tone="violet"
+          sub={k.last_at ? `마지막 거래 ${k.last_at.slice(11, 19)}` : '거래 없음'} />
+        <StatCard label="거래 금액 (충전 요청)" value={won(k.amount)} tone="blue" sub={k.count ? `건당 평균 ${won(Math.round(k.amount / k.count))}` : null} />
+        <StatCard label="충전 실패" value={`${num(k.failed)}건`} tone={k.failed ? 'red' : 'green'} sub={k.failed ? '충전 요청 화면에서 재시도' : '모두 충전 완료'} />
+        <StatCard label={sel ? '법인 순위' : '거래 법인'} value={sel ? `${corpRows.filter((c) => c.amount > sel.amount).length + 1}위` : `${num(corpRows.filter((c) => c.count).length)}곳`}
+          sub={sel ? `전체 ${won(s.amount)} 중 ${s.amount ? ((sel.amount / s.amount) * 100).toFixed(1) : 0}%` : `가맹점 ${num(s.merchants)}곳 · 카드 ${num(s.cards)}장`} />
+      </div>
+
+      {!corpId && corpRows.some((c) => c.count) && (
+        <div className="corp-day-strip">
+          {corpRows.filter((c) => c.count).map((c) => (
+            <button key={c.corporation_id} type="button" className="corp-day" onClick={() => selectCorp(c.corporation_id)}>
+              <strong>{c.corporation_name}</strong>
+              <span className="big">{won(c.amount)}</span>
+              <span className="muted">{num(c.count)}건 · 마지막 {c.last_at?.slice(11, 16)}{c.failed ? <b className="neg-text"> · 실패 {c.failed}</b> : ''}</span>
+              <div className="share-bar"><span style={{ width: `${s.amount ? (c.amount / s.amount) * 100 : 0}%` }} /></div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="card">
+        <div className="card-head">
+          <h2>{sel ? `${sel.corporation_name} · ` : ''}시간대별 거래</h2>
+          <span className="muted" style={{ fontSize: 12.5 }}>막대 높이 = 금액 · 마우스를 올리면 건수/금액</span>
+        </div>
+        <div className="hour-bars">
+          {bars.map((h, i) => (
+            <div key={i} className={`hour ${isToday && i === nowHour ? 'now' : ''} ${isToday && i > nowHour ? 'future' : ''}`}
+              title={`${i}시 · ${num(h.count)}건 · ${won(h.amount)}`}>
+              <div className="bar" style={{ height: `${(h.amount / (corpId ? maxBar : maxH)) * 100}%` }} />
+              <small>{i}</small>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-head">
+          <h2>{sel ? `${sel.corporation_name} · ` : ''}{date} 건별 거래 <span className="muted" style={{ fontWeight: 400 }}>(최신 순)</span></h2>
+          <span className="muted" style={{ fontSize: 12.5 }}>행을 누르면 거래가 속한 입력(수동/통보) 상세</span>
+        </div>
+        <DataTable
+          rows={list.data.rows.map((r) => (highlightAfter && r.id > highlightAfter ? { ...r, _focus: true } : r))}
+          loading={list.loading}
+          colFilters={list.colFilters}
+          onColFilter={list.onColFilter}
+          onRowClick={(r) => r.record_id && setViewing({ id: r.record_id, record_date: date, corporation_name: r.corporation_name, tx_count: 0, total_amount: 0, focusTx: r.transaction_id })}
+          empty={isToday ? '오늘 아직 거래가 없습니다. 거래가 들어오면 자동으로 표시됩니다.' : '이 날 거래가 없습니다.'}
+          columns={[
+            { key: 'tx_at', label: '시각', filter: true, render: (r) => <strong className="mono">{(r.tx_at || r.requested_at).slice(11, 19)}</strong> },
+            ...(corpId ? [] : [{ key: 'corporation_name', label: '법인', filter: true }]),
+            { key: 'merchant_name', label: '가맹점 상호', filter: true, render: (r) => <strong>{r.merchant_name || '-'}</strong> },
+            { key: 'amount', label: '금액', align: 'right', filter: true, render: (r) => <strong>{won(r.amount)}</strong> },
+            { key: 'card_no', label: '카드 / 사용자', filter: true, render: (r) => (r.card_no
+              ? <div className="stack"><span className="mono">{fmtCard(r.card_no)}</span><small className="muted">{r.holder_name}</small></div>
+              : <span className="muted">미배정</span>) },
+            { key: 'source', label: '출처', filter: [{ value: 'MANUAL', label: '수동 입력' }, { value: 'NOTIFY', label: '통보' }], render: (r) => <Badge value={r.source} kind="source" /> },
+            { key: 'status', label: '충전', filter: [{ value: 'COMPLETED', label: '충전 완료' }, { value: 'FAILED', label: '실패' }, { value: 'REQUESTED', label: '요청됨' }],
+              render: (r) => <span title={r.fail_reason || ''}><Badge value={r.status} kind="crStatus" /></span> },
+          ]}
+        />
+        <div className="total-row">
+          <span>조회 {num(list.data.total)}건</span>
+          <span>완료 <b>{won(list.data.summary?.completed_amount)}</b></span>
+          <span>합계 <b>{won(list.data.summary?.amount)}</b></span>
+        </div>
+        <Pagination page={list.page} size={list.size} total={list.data.total} onChange={list.setPage} />
+      </div>
+
+      {viewing && (
+        <AllocationModal
+          record={viewing}
+          onClose={() => setViewing(null)}
+          onEdit={(r) => { setViewing(null); setEditing(r); }}
+          onDelete={async (r) => { if (await removeRecord(r)) setViewing(null); }}
+          onChanged={() => { list.reload(); loadDay(); onChanged(); }}
+        />
+      )}
+      {editing && <RecordEditModal record={editing} corps={corps} pgs={pgs} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); list.reload(); loadDay(); onChanged(); }} />}
     </>
   );
 }

@@ -461,6 +461,14 @@ test('통보 수신 → 충전 요청 (실시간 흐름)', async () => {
   const manual = (await call('GET', `/charge-requests?corporation_id=${corp.id}&source=MANUAL`)).body;
   assert.equal(manual.total, 4);
 
+  // 1일 단위 건별 (거래 시각 기준)
+  const day = (await call('GET', `/charge-requests/day?date=2031-06-01`)).body;
+  assert.equal(day.summary.count, 3);
+  assert.equal(day.summary.amount, 36400);
+  assert.equal(day.hourly[12].count, 1);
+  assert.equal(day.corporations.find((c) => c.corporation_id === corp.id).count, 3);
+  const dayRows = (await call('GET', `/charge-requests?tx_date=2031-06-01&corporation_id=${corp.id}&order=tx_at&exclude_cancelled=1`)).body.rows;
+  assert.deepEqual(dayRows.map((r) => r.merchant_name), ['카카오T 택시', '한솥도시락 마포점', 'GS25 역삼점']); // 최신 시각 먼저
   // 키 폐기 → 인증 실패
   await call('DELETE', `/corporations/${corp.id}/api-key`);
   assert.equal((await send(key, { notification_id: 'N-005', tx_count: 1, total_amount: 1000 })).status, 401);
