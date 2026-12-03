@@ -241,16 +241,16 @@ export function DataTable({ columns, rows, loading, empty = '데이터가 없습
     <div className="table-wrap">
       <table className="table">
         <thead>
-          <tr>{columns.map((c) => <th key={c.key} style={{ width: c.width, textAlign: c.align }}>{c.label}</th>)}</tr>
-          {hasFilter && (
-            <tr className="filter-row">
-              {columns.map((c) => (
-                <th key={c.key}>
-                  {c.filter && <ColumnFilter column={c} value={values[c.key] ?? ''} onChange={(v) => setValue(c.key, v)} />}
-                </th>
-              ))}
-            </tr>
-          )}
+          {/* 헤더 = 필터: 필터 가능한 열은 열 이름이 입력칸 안내 글씨로 보임 */}
+          <tr className={hasFilter ? 'head-filter' : ''}>
+            {columns.map((c) => (
+              <th key={c.key} style={{ width: c.width, textAlign: c.align }}>
+                {c.filter
+                  ? <ColumnFilter column={c} value={values[c.key] ?? ''} onChange={(v) => setValue(c.key, v)} />
+                  : c.label}
+              </th>
+            ))}
+          </tr>
         </thead>
         <tbody>
           {loading && !shown.length ? (
@@ -290,17 +290,20 @@ function ColumnFilter({ column, value, onChange }) {
 
   if (Array.isArray(column.filter)) {
     return (
-      <select className={`col-filter ${value ? 'on' : ''}`} value={value} onChange={(e) => onChange(e.target.value)} aria-label={`${column.label} 필터`}>
-        <option value="">전체</option>
+      <select className={`col-filter ${value ? 'on' : ''}`} value={value} onChange={(e) => onChange(e.target.value)} aria-label={`${column.label} 필터`}
+        style={{ textAlign: column.align }}>
+        <option value="">{column.label}</option>
         {column.filter.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
     );
   }
   return (
     <input
-      className={`col-filter ${value ? 'on' : ''}`}
+      className={`col-filter ${value ? 'on' : ''} ${column.align === 'right' ? 'right' : ''}`}
       value={text}
-      placeholder="필터"
+      placeholder={column.label}
+      style={{ textAlign: column.align }}
+      title={`${column.label} 검색`}
       aria-label={`${column.label} 필터`}
       onChange={(e) => setText(e.target.value)}
       onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onChange(text); } }}
