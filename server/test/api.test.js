@@ -470,6 +470,44 @@ test('통보 수신 → 충전 요청 (실시간 흐름)', async () => {
   assert.equal(day.corporations.find((c) => c.corporation_id === corp.id).count, 3);
   const dayRows = (await call('GET', `/charge-requests?tx_date=2031-06-01&corporation_id=${corp.id}&order=tx_at&exclude_cancelled=1`)).body.rows;
   assert.deepEqual(dayRows.map((r) => r.merchant_name), ['카카오T 택시', '한솥도시락 마포점', 'GS25 역삼점']); // 최신 시각 먼저
+  // 승인 취소 통보: A2(8,900원) 취소 → 취소건, 카드 잔액·입력 합계 감소, 승인 목록에는 '취소됨'으로 남음
+  const balBefore = (await call('GET', `/cards?corporation_id=${corp.id}`)).body.totalBalance;
+  let c = await send(key, { notification_id: 'C-001', transactions: [
+    { type: 'CANCEL', original_approval_no: 'A2', cancelled_at: '2031-06-02 10:00:00', reason: '고객 환불' },
+    { type: 'CANCEL', original_approval_no: 'NOPE' },
+  ] });
+  assert.equal(c.status, 201);
+  assert.equal(c.body.cancels, 2);
+  assert.equal(c.body.cancelled, 1);
+  assert.equal(c.body.cancel_amount, 8900);
+  assert.equal(c.body.cancel_errors[0].original_approval_no, 'NOPE');
+  assert.equal(c.body.record_id, null); // 취소만 있는 통보는 새 입력을 만들지 않음
+  assert.equal((await call('GET', `/cards?corporation_id=${corp.id}`)).body.totalBalance, balBefore - 8900);
+  assert.equal((await send(key, { notification_id: 'C-001', transactions: [{ type: 'CANCEL', original_approval_no: 'A1' }] })).body.duplicate, true);
+  // 이미 취소된 건 재취소 불가
+  c = await send(key, { notification_id: 'C-002', transactions: [{ type: 'CANCEL', original_approval_no: 'A2' }] });
+  assert.equal(c.body.cancelled, 0);
+  // 6/1 승인(3건, 취소된 1건 포함) / 6/2 취소(1건)
+  const d1 = (await call('GET', '/charge-requests/day?date=2031-06-01')).body.summary;
+  assert.equal(d1.count, 3);
+  assert.equal(d1.later_cancelled, 1);
+  assert.equal(d1.cancel_count, 0);
+  const d2 = (await call('GET', '/charge-requests/day?date=2031-06-02')).body.summary;
+  assert.equal(d2.cancel_count, 1);
+  assert.equal(d2.cancel_amount, 8900);
+  assert.equal(d2.net_amount, d2.amount - 8900);
+  const apList = (await call('GET', `/charge-requests?kind=approved&tx_date=2031-06-01&corporation_id=${corp.id}`)).body.rows;
+  assert.equal(apList.length, 3);
+  assert.equal(apList.find((x) => x.external_ref === 'A2').status, 'CANCELLED');
+  const cnList = (await call('GET', `/charge-requests?kind=cancelled&tx_date=2031-06-02&corporation_id=${corp.id}`)).body.rows;
+  assert.equal(cnList.length, 1);
+  assert.equal(cnList[0].cancel_reason, '고객 환불');
+  assert.equal(cnList[0].cancelled_at, '2031-06-02 10:00:00');
+  // 입력 합계는 순액 (36,400 - 8,900)
+  const rec61 = (await call('GET', `/records?corporation_id=${corp.id}&from=2031-06-01&to=2031-06-01`)).body.rows[0];
+  assert.equal(rec61.total_amount, 27500);
+  assert.equal(rec61.tx_count, 2);
+
   // 키 폐기 → 인증 실패
   await call('DELETE', `/corporations/${corp.id}/api-key`);
   assert.equal((await send(key, { notification_id: 'N-005', tx_count: 1, total_amount: 1000 })).status, 401);

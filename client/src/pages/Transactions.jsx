@@ -207,11 +207,13 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
   const [tick, setTick] = useState(0); // 실시간 갱신 신호 (현재 필터로 다시 조회)
   const [viewing, setViewing] = useState(null);
   const [editing, setEditing] = useState(null);
+  const [kind, setKind] = useState('approved'); // approved: 승인건 | cancelled: 취소건
   const maxIdRef = React.useRef(null);
+  const cancelStampRef = React.useRef(null);
   const toast = useToast();
   const confirm = useConfirm();
   const isToday = date === today();
-  const list = useList('/charge-requests', { tx_date: date, corporation_id: corpId, exclude_cancelled: 1, order: 'tx_at' }, 100);
+  const list = useList('/charge-requests', { tx_date: date, corporation_id: corpId, kind: 'approved', order: 'tx_at' }, 100);
 
   const loadDay = useCallback(() => {
     api.get('/charge-requests/day', { date }).then((d) => { setDay(d); if (maxIdRef.current === null) maxIdRef.current = d.max_id; }).catch(() => {});
@@ -220,8 +222,10 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
   useEffect(() => {
     list.applyFilter('tx_date', date);
     list.applyFilter('corporation_id', corpId);
+    list.applyFilter('kind', kind);
+    list.applyFilter('order', kind === 'cancelled' ? 'cancelled_at' : 'tx_at');
     setHighlightAfter(0);
-  }, [date, corpId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [date, corpId, kind]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (version) list.reload(); }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (tick) list.reload(); }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -230,7 +234,14 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
     try {
       const r = await api.get('/charge-requests/live', { after_id: maxIdRef.current ?? 0 });
       setLastCheck(new Date());
-      if (maxIdRef.current === null) { maxIdRef.current = r.max_id; return; }
+      if (maxIdRef.current === null) { maxIdRef.current = r.max_id; cancelStampRef.current = r.cancel_stamp; return; }
+      if (r.cancel_stamp !== cancelStampRef.current) {
+        // 새 취소건
+        cancelStampRef.current = r.cancel_stamp;
+        loadDay();
+        setTick((t) => t + 1);
+        if (isToday && r.max_id === maxIdRef.current) toast('승인 취소가 반영되었습니다.');
+      }
       if (r.max_id > maxIdRef.current) {
         setHighlightAfter(maxIdRef.current);
         maxIdRef.current = r.max_id;
@@ -251,7 +262,10 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
   const sel = corpRows.find((c) => String(c.corporation_id) === corpId);
   const s = day?.summary || {};
   // 법인 선택 시 KPI 는 그 법인 기준
-  const k = sel ? { count: sel.count, amount: sel.amount, failed: sel.failed, last_at: sel.last_at } : s;
+  const k = sel
+    ? { count: sel.count, amount: sel.amount, failed: sel.failed, last_at: sel.last_at, cancel_count: sel.cancel_count, cancel_amount: sel.cancel_amount }
+    : s;
+  const net = (k.amount || 0) - (k.cancel_amount || 0);
   const removeRecord = async (r) => {
     if (!(await confirm(`${r.record_date} ${r.corporation_name} 입력(${num(r.tx_count)}건 / ${won(r.total_amount)})을 삭제할까요?\n카드 거래도 함께 취소됩니다.`, { danger: true, okLabel: '삭제' }))) return false;
     try { await api.del(`/records/${r.id}`); toast('삭제되었습니다.'); onChanged(); return true; } catch (e) { toast(e.message, 'error'); return false; }
@@ -266,7 +280,7 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
         {corpRows.map((c) => (
           <button key={c.corporation_id} type="button" role="tab" aria-selected={String(c.corporation_id) === corpId}
             className={`corp-tab ${String(c.corporation_id) === corpId ? 'on' : ''} ${c.status !== 'ACTIVE' ? 'inactive' : ''}`}
-            onClick={() => selectCorp(c.corporation_id)} title={`${num(c.count)}건 · ${won(c.amount)}`}>
+            onClick={() => selectCorp(c.corporation_id)} title={`승인 ${num(c.count)}건 ${won(c.amount)} · 취소 ${num(c.cancel_count)}건 ${won(c.cancel_amount)}`}>
             {c.corporation_name} <span className={`cnt ${c.failed ? 'cnt-warn' : ''}`}>{num(c.count)}</span>
           </button>
         ))}
@@ -285,15 +299,25 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
             {isToday ? <span className="badge badge-green">오늘</span> : <button className="btn btn-sm" onClick={() => setDate(today())}>오늘</button>}
           </div>
           <div className="tx-sum">
-            <span><b>{num(k.count)}</b>건</span>
-            <span><b>{won(k.amount)}</b></span>
-            {k.failed ? <span className="neg-text">실패 <b>{num(k.failed)}</b></span> : null}
-            {k.last_at && <span className="muted">마지막 {k.last_at.slice(11, 16)}</span>}
+            <span>승인 <b>{num(k.count)}</b>건 <b>{won(k.amount)}</b></span>
+            <span className={k.cancel_count ? 'cancel-text' : ''}>취소 <b>{num(k.cancel_count)}</b>건 <b>{k.cancel_amount ? `−${won(k.cancel_amount)}` : '0원'}</b></span>
+            <span className="net">순액 <b>{won(net)}</b></span>
+            {k.failed ? <span className="neg-text">충전 실패 <b>{num(k.failed)}</b></span> : null}
           </div>
           <button type="button" className={`live-pill ${live ? 'on' : ''}`} onClick={() => setLive((v) => !v)}
             title={lastCheck ? `마지막 확인 ${lastCheck.toLocaleTimeString('ko-KR')} · 눌러서 ${live ? '일시정지' : '다시 시작'}` : ''}>
             <span className="live-dot" aria-hidden />{live ? '실시간' : '일시정지'}
           </button>
+        </div>
+
+        <div className="kind-tabs" role="tablist" aria-label="승인/취소">
+          <button type="button" role="tab" aria-selected={kind === 'approved'} className={kind === 'approved' ? 'on' : ''} onClick={() => setKind('approved')}>
+            승인건 <span>{num(k.count)}</span>
+          </button>
+          <button type="button" role="tab" aria-selected={kind === 'cancelled'} className={`cancel ${kind === 'cancelled' ? 'on' : ''}`} onClick={() => setKind('cancelled')}>
+            취소건 <span>{num(k.cancel_count)}</span>
+          </button>
+          {k.last_at && <small className="muted">마지막 거래 {k.last_at.slice(11, 16)}</small>}
         </div>
 
         <DataTable
@@ -303,19 +327,35 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
           onColFilter={list.onColFilter}
           onRowClick={(r) => r.record_id && setViewing({ id: r.record_id, record_date: date, corporation_name: r.corporation_name, tx_count: 0, total_amount: 0, focusTx: r.transaction_id })}
           rowTitle="클릭하여 상세 보기"
-          empty={isToday ? '오늘 아직 거래가 없습니다. 거래가 들어오면 자동으로 표시됩니다.' : '이 날 거래가 없습니다.'}
-          columns={[
+          empty={kind === 'cancelled' ? '이 날 취소건이 없습니다.' : isToday ? '오늘 아직 거래가 없습니다. 거래가 들어오면 자동으로 표시됩니다.' : '이 날 거래가 없습니다.'}
+          columns={kind === 'approved' ? [
+            { key: 'merchant_name', label: '상호', filter: true, render: (r) => (
+              <div className="tx-merchant">
+                <strong className={r.status === 'CANCELLED' ? 'strike' : ''}>{r.merchant_name || '-'}</strong>
+                {!corpId && <small>{r.corporation_name}</small>}
+              </div>
+            ) },
+            { key: 'amount', label: '거래금액', align: 'right', filter: true, width: 160,
+              render: (r) => <strong className={`tx-amount ${r.status === 'CANCELLED' ? 'strike' : ''}`}>{won(r.amount)}</strong> },
+            { key: 'tx_at', label: '거래일', filter: true, width: 190, render: (r) => <span className="tx-time">{(r.tx_at || r.requested_at).slice(0, 16)}</span> },
+            { key: 'status', label: '상태', width: 140,
+              filter: [{ value: 'COMPLETED', label: '승인 (충전 완료)' }, { value: 'CANCELLED', label: '취소됨' }, { value: 'FAILED', label: '충전 실패' }],
+              render: (r) => (r.status === 'CANCELLED'
+                ? <span className="badge badge-gray" title={`${r.cancelled_at?.slice(0, 16)} 취소 · ${r.cancel_reason || ''}`}>취소됨</span>
+                : r.status === 'COMPLETED' ? <span className="badge badge-green">승인</span>
+                  : <span title={r.fail_reason || ''}><Badge value={r.status} kind="crStatus" /></span>) },
+          ] : [
             { key: 'merchant_name', label: '상호', filter: true, render: (r) => (
               <div className="tx-merchant">
                 <strong>{r.merchant_name || '-'}</strong>
                 {!corpId && <small>{r.corporation_name}</small>}
               </div>
             ) },
-            { key: 'amount', label: '거래금액', align: 'right', filter: true, width: 160, render: (r) => <strong className="tx-amount">{won(r.amount)}</strong> },
-            { key: 'tx_at', label: '거래일', filter: true, width: 190, render: (r) => <span className="tx-time">{(r.tx_at || r.requested_at).slice(0, 16)}</span> },
-            { key: 'status', label: '상태', width: 130,
-              filter: [{ value: 'COMPLETED', label: '충전 완료' }, { value: 'FAILED', label: '실패' }, { value: 'REQUESTED', label: '요청됨' }],
-              render: (r) => <span title={r.fail_reason || ''}><Badge value={r.status} kind="crStatus" /></span> },
+            { key: 'amount', label: '취소금액', align: 'right', filter: true, width: 160, render: (r) => <strong className="tx-amount cancel-text">−{won(r.amount)}</strong> },
+            { key: 'cancelled_at', label: '취소일', filter: true, width: 190, render: (r) => (
+              <div className="stack"><span className="tx-time">{r.cancelled_at?.slice(0, 16)}</span><small className="muted">원거래 {(r.tx_at || '').slice(5, 16)}</small></div>
+            ) },
+            { key: 'status', label: '상태', width: 140, render: (r) => <span className="badge badge-red" title={r.cancel_reason || ''}>취소</span> },
           ]}
         />
         <Pagination page={list.page} size={list.size} total={list.data.total} onChange={list.setPage} />
@@ -779,10 +819,10 @@ function AllocationModal({ record: initial, onClose, onEdit, onDelete, onChanged
   const changed = (msg) => { toast(msg); load(); onChanged(); };
 
   const removeTx = async (t) => {
-    if (!(await confirm(`${t.transacted_at} ${fmtCard(t.card_no)} 충전 ${won(t.amount)}을 삭제할까요?\n카드 잔액이 차감되고, 입력의 거래건수·총 금액이 함께 줄어듭니다.`, { danger: true, okLabel: '삭제' }))) return;
+    if (!(await confirm(`${t.transacted_at} ${t.merchant_name || ''} ${won(t.amount)} 거래를 승인 취소할까요?\n취소건으로 기록되고, 카드 충전액이 차감되며, 입력의 거래건수·총 금액이 함께 줄어듭니다.`, { danger: true, okLabel: '승인 취소' }))) return;
     try {
       await api.del(`/records/${record.id}/allocations/${t.id}`);
-      changed('충전 거래가 삭제되었습니다.');
+      changed('승인 취소되었습니다. (취소건으로 기록)');
     } catch (e) { toast(e.message, 'error'); }
   };
 
@@ -868,7 +908,7 @@ function AllocationModal({ record: initial, onClose, onEdit, onDelete, onChanged
               { key: 'actions', label: '', align: 'right', render: (t) => (
                 <div className="row-actions">
                   <button className="btn btn-sm" onClick={() => setEditing(t)}>수정</button>
-                  <button className="btn btn-sm btn-ghost-danger" onClick={() => removeTx(t)}>삭제</button>
+                  <button className="btn btn-sm btn-ghost-danger" onClick={() => removeTx(t)}>승인 취소</button>
                 </div>
               ) },
             ]}

@@ -163,7 +163,8 @@ export default function ChargeRequests() {
           onClose={() => setModal(null)}
           onSent={(r) => {
             setModal(null);
-            toast(`통보 접수: 충전 요청 ${num(r.requests)}건 (완료 ${num(r.completed)} · 실패 ${num(r.failed)}) · ${won(r.amount)}`, r.failed ? 'error' : 'success');
+            if (r.cancels) toast(`취소 통보 접수: ${num(r.cancelled)}건 취소 · −${won(r.cancel_amount)}${r.cancel_errors?.length ? ` (실패 ${r.cancel_errors.length})` : ''}`, r.cancel_errors?.length ? 'error' : 'success');
+            else toast(`통보 접수: 충전 요청 ${num(r.requests)}건 (완료 ${num(r.completed)} · 실패 ${num(r.failed)}) · ${won(r.amount)}`, r.failed ? 'error' : 'success');
             poll();
           }}
         />
@@ -215,7 +216,9 @@ function RequestList({ range, version, newAfter, corpSelected, onRetryAll, onCha
             : <span className="muted">미배정</span>) },
           { key: 'status', label: '상태', filter: opts(LABELS.crStatus), render: (r) => (
             <div className="stack">
-              <Badge value={r.status} kind="crStatus" />
+              {r.status === 'CANCELLED' && r.cancel_kind === 'APPROVAL_CANCEL'
+                ? <span className="badge badge-red" title={`${r.cancelled_at} · ${r.cancel_reason || ''}`}>승인 취소</span>
+                : <Badge value={r.status} kind="crStatus" />}
               {r.status === 'FAILED' && <small className="neg-text cr-reason">{r.fail_reason}</small>}
             </div>
           ) },
@@ -286,8 +289,12 @@ function InboundList({ range, version, corpSelected }) {
           { key: 'tx_count', label: '거래', align: 'right', render: (r) => (r.tx_count != null ? `${num(r.tx_count)}건` : '-') },
           { key: 'total_amount', label: '금액', align: 'right', render: (r) => (r.total_amount != null ? won(r.total_amount) : '-') },
           { key: 'status', label: '결과', filter: opts(LABELS.inbound), render: (r) => <Badge value={r.status} kind="inbound" /> },
-          { key: 'requests', label: '충전 요청', render: (r) => (r.requests != null
-            ? <span>{num(r.completed)} 완료{r.failed ? <span className="neg-text"> · {num(r.failed)} 실패</span> : ''}</span> : '-') },
+          { key: 'requests', label: '처리 결과', render: (r) => (r.status !== 'ACCEPTED' ? '-' : (
+            <div className="stack">
+              {r.requests ? <span>승인 {num(r.completed)} 완료{r.failed ? <span className="neg-text"> · {num(r.failed)} 실패</span> : ''}</span> : null}
+              {r.cancels ? <span className="cancel-text">취소 {num(r.cancels - (r.cancel_failed || 0))}건 −{won(r.cancel_amount)}{r.cancel_failed ? ` · ${r.cancel_failed} 실패` : ''}</span> : null}
+            </div>
+          )) },
           { key: 'error', label: '오류 / HTTP', filter: true, render: (r) => (r.error ? <span className="neg-text">{r.http_status} · {r.error}</span> : <span className="muted">{r.http_status}</span>) },
         ]}
       />
@@ -307,8 +314,8 @@ function TestNotifyModal({ corps, defaultCorpId, onClose, onSent }) {
         { name: 'corporation_id', label: '보내는 법인', type: 'select', required: true, full: true,
           options: corps.map((c) => ({ value: c.id, label: `${c.name} (정상 카드 ${c.active_card_count}장)` })) },
         { name: 'mode', label: '통보 방식', type: 'select', required: true,
-          options: [{ value: 'ITEMS', label: '건별 (가맹점·금액·승인시각)' }, { value: 'SUMMARY', label: '합계 (건수·총 금액)' }] },
-        { name: 'count', label: '거래 건수', type: 'number', min: '1', required: true },
+          options: [{ value: 'ITEMS', label: '건별 승인 (가맹점·금액·승인시각)' }, { value: 'SUMMARY', label: '합계 승인 (건수·총 금액)' }, { value: 'CANCEL', label: '승인 취소 (최근 통보 승인건)' }] },
+        { name: 'count', label: '거래 건수 (취소 방식은 취소할 건수)', type: 'number', min: '1', required: true },
         { name: 'total_amount', label: '총 금액 (합계 방식, 원)', type: 'number', min: '1', full: true, hint: '건별 방식은 금액이 무작위로 생성됩니다. 합계 방식에서 비워두면 무작위.' },
       ]}
       onClose={onClose}
@@ -334,6 +341,12 @@ function GuideModal({ onClose }) {
   "transactions": [
     { "approval_no": "A1001", "approved_at": "2026-12-03 09:12:30", "merchant_name": "GS25 역삼점", "amount": 4500 },
     { "approval_no": "A1002", "approved_at": "2026-12-03 12:40:05", "merchant_name": "카카오T 택시", "amount": 23000 }
+  ]
+}`;
+  const cancel = `{
+  "notification_id": "ERP-20261203-CXL-01",
+  "transactions": [
+    { "type": "CANCEL", "original_approval_no": "A1001", "cancelled_at": "2026-12-03 15:20:00", "reason": "고객 환불" }
   ]
 }`;
   const summary = `{
@@ -363,6 +376,9 @@ function GuideModal({ onClose }) {
         <pre>{items}</pre>
         <h4>또는 합계 통보</h4>
         <pre>{summary}</pre>
+        <h4>승인 취소 통보</h4>
+        <pre>{cancel}</pre>
+        <p>원 승인번호(<code>original_approval_no</code>)의 승인건을 취소합니다. 카드 충전액이 차감되고 거래내역에 <b>취소건</b>으로 기록됩니다 (승인·취소를 한 통보에 함께 보내도 됩니다).</p>
         <ul>
           <li><code>notification_id</code>: 필수, 법인 측 고유값. 같은 값이 다시 오면 처리하지 않고 기존 결과를 돌려줍니다 (중복 방지).</li>
           <li>건별: 거래마다 충전 요청 1건 (가맹점·금액·승인시각 그대로). 합계: 건수만큼 금액을 나눠 충전 요청.</li>

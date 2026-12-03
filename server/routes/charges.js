@@ -22,7 +22,7 @@ const SELECT = `
 
 const COLUMN_FILTERS = {
   requested_at: 'cr.requested_at', corporation_name: 'c.name', issuer_name: 'i.name', card_no: 'k.card_no',
-  holder_name: 'k.holder_name', merchant_name: 'cr.merchant_name', tx_at: 'COALESCE(cr.tx_at, cr.requested_at)', amount: { sql: 'cr.amount', num: true },
+  holder_name: 'k.holder_name', merchant_name: 'cr.merchant_name', tx_at: 'COALESCE(cr.tx_at, cr.requested_at)', cancelled_at: 'cr.cancelled_at', amount: { sql: 'cr.amount', num: true },
   status: { sql: 'cr.status', exact: true }, source: { sql: 'cr.source', exact: true }, fail_reason: 'cr.fail_reason',
   notification_id: 'r.external_id', request_no: "('CR-' || replace(substr(cr.requested_at,1,10),'-','') || '-' || substr('000000' || cr.id, -6))",
 };
@@ -35,7 +35,14 @@ function filter(q) {
   if (from) { where.push('cr.requested_at >= ?'); params.push(`${from} 00:00:00`); }
   if (to) { where.push('cr.requested_at <= ?'); params.push(`${to} 23:59:59`); }
   const txDate = dateParam(q.tx_date, '거래일');
-  if (txDate) { where.push('substr(COALESCE(cr.tx_at, cr.requested_at), 1, 10) = ?'); params.push(txDate); }
+  // kind=approved: 승인건(거래일 기준, 나중에 취소된 승인 포함) / kind=cancelled: 취소건(취소일 기준)
+  if (q.kind === 'cancelled') {
+    where.push("cr.cancel_kind = 'APPROVAL_CANCEL'");
+    if (txDate) { where.push('substr(cr.cancelled_at, 1, 10) = ?'); params.push(txDate); }
+  } else {
+    if (q.kind === 'approved') where.push("(cr.status != 'CANCELLED' OR cr.cancel_kind = 'APPROVAL_CANCEL')");
+    if (txDate) { where.push('substr(COALESCE(cr.tx_at, cr.requested_at), 1, 10) = ?'); params.push(txDate); }
+  }
   if (q.exclude_cancelled === '1' || q.exclude_cancelled === 'true') where.push("cr.status != 'CANCELLED'");
   for (const k of ['corporation_id', 'status', 'source', 'record_id']) {
     if (q[k]) { where.push(`cr.${k} = ?`); params.push(q[k]); }
@@ -60,7 +67,8 @@ router.get('/charge-requests', wrap((req, res) => {
       COUNT(CASE WHEN cr.status='REQUESTED' THEN 1 END) AS pending,
       COUNT(CASE WHEN cr.source='NOTIFY' THEN 1 END) AS notify,
       COUNT(DISTINCT cr.card_id) AS cards ${base}`).get(...params);
-  const order = req.query.order === 'tx_at' ? 'COALESCE(cr.tx_at, cr.requested_at) DESC, cr.id DESC' : 'cr.id DESC';
+  const order = req.query.order === 'tx_at' ? 'COALESCE(cr.tx_at, cr.requested_at) DESC, cr.id DESC'
+    : req.query.order === 'cancelled_at' ? 'cr.cancelled_at DESC, cr.id DESC' : 'cr.id DESC';
   const rows = db.prepare(`${SELECT} ${w} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...params, size, offset).map(withNo);
   const maxId = db.prepare('SELECT COALESCE(MAX(id),0) m FROM charge_requests').get().m;
   res.json({ rows, total, page, size, summary, max_id: maxId });
@@ -75,27 +83,36 @@ router.get('/charge-requests/day', wrap((req, res) => {
   if (!date) throw bad('거래일을 입력해 주세요.');
   const corpCond = req.query.corporation_id ? 'AND cr.corporation_id = ?' : '';
   const args = req.query.corporation_id ? [date, req.query.corporation_id] : [date];
-  const base = `FROM charge_requests cr WHERE substr(COALESCE(cr.tx_at, cr.requested_at), 1, 10) = ? AND cr.status != 'CANCELLED'`;
-  const summary = db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(cr.amount),0) AS amount,
-      COUNT(CASE WHEN cr.status='COMPLETED' THEN 1 END) AS completed,
-      COALESCE(SUM(CASE WHEN cr.status='COMPLETED' THEN cr.amount END),0) AS completed_amount,
+  // 승인: 거래 시각 기준 (관리 정리로 취소된 것 제외, 가맹점 취소된 승인은 포함)
+  const APPROVED = `substr(COALESCE(cr.tx_at, cr.requested_at), 1, 10) = ? AND (cr.status != 'CANCELLED' OR cr.cancel_kind = 'APPROVAL_CANCEL')`;
+  // 취소: 취소 시각 기준
+  const CANCELLED = "cr.cancel_kind = 'APPROVAL_CANCEL' AND substr(cr.cancelled_at, 1, 10) = ?";
+  const ap = db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(cr.amount),0) AS amount,
       COUNT(CASE WHEN cr.status='FAILED' THEN 1 END) AS failed,
-      COUNT(CASE WHEN cr.source='NOTIFY' THEN 1 END) AS notify,
+      COUNT(CASE WHEN cr.status='CANCELLED' THEN 1 END) AS later_cancelled,
       COUNT(DISTINCT cr.card_id) AS cards, COUNT(DISTINCT cr.merchant_name) AS merchants,
-      MAX(COALESCE(cr.tx_at, cr.requested_at)) AS last_at ${base} ${corpCond}`).get(...args);
+      MAX(COALESCE(cr.tx_at, cr.requested_at)) AS last_at
+    FROM charge_requests cr WHERE ${APPROVED} ${corpCond}`).get(...args);
+  const cn = db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(cr.amount),0) AS amount, MAX(cr.cancelled_at) AS last_at
+    FROM charge_requests cr WHERE ${CANCELLED} ${corpCond}`).get(...args);
+  const summary = {
+    count: ap.count, amount: ap.amount, failed: ap.failed, later_cancelled: ap.later_cancelled, cards: ap.cards, merchants: ap.merchants,
+    last_at: [ap.last_at, cn.last_at].filter(Boolean).sort().pop() || null,
+    cancel_count: cn.count, cancel_amount: cn.amount, net_amount: ap.amount - cn.amount,
+  };
   const hourly = Array.from({ length: 24 }, () => ({ count: 0, amount: 0 }));
   for (const h of db.prepare(`SELECT CAST(substr(COALESCE(cr.tx_at, cr.requested_at), 12, 2) AS INTEGER) AS h,
-      COUNT(*) AS c, SUM(cr.amount) AS a ${base} ${corpCond} GROUP BY h`).all(...args)) {
+      COUNT(*) AS c, SUM(cr.amount) AS a FROM charge_requests cr WHERE ${APPROVED} ${corpCond} GROUP BY h`).all(...args)) {
     if (h.h >= 0 && h.h < 24) hourly[h.h] = { count: h.c, amount: h.a };
   }
   const corporations = db.prepare(`SELECT c.id AS corporation_id, c.name AS corporation_name, c.status,
-      COUNT(cr.id) AS count, COALESCE(SUM(cr.amount),0) AS amount,
-      COUNT(CASE WHEN cr.status='FAILED' THEN 1 END) AS failed,
-      MAX(COALESCE(cr.tx_at, cr.requested_at)) AS last_at
-    FROM corporations c
-    LEFT JOIN charge_requests cr ON cr.corporation_id = c.id AND cr.status != 'CANCELLED'
-      AND substr(COALESCE(cr.tx_at, cr.requested_at), 1, 10) = ?
-    GROUP BY c.id ORDER BY amount DESC, c.name`).all(date);
+      (SELECT COUNT(*) FROM charge_requests cr WHERE cr.corporation_id = c.id AND ${APPROVED}) AS count,
+      (SELECT COALESCE(SUM(amount),0) FROM charge_requests cr WHERE cr.corporation_id = c.id AND ${APPROVED}) AS amount,
+      (SELECT COUNT(*) FROM charge_requests cr WHERE cr.corporation_id = c.id AND cr.status = 'FAILED' AND ${APPROVED}) AS failed,
+      (SELECT MAX(COALESCE(tx_at, requested_at)) FROM charge_requests cr WHERE cr.corporation_id = c.id AND ${APPROVED}) AS last_at,
+      (SELECT COUNT(*) FROM charge_requests cr WHERE cr.corporation_id = c.id AND ${CANCELLED}) AS cancel_count,
+      (SELECT COALESCE(SUM(amount),0) FROM charge_requests cr WHERE cr.corporation_id = c.id AND ${CANCELLED}) AS cancel_amount
+    FROM corporations c ORDER BY amount DESC, c.name`).all(date, date, date, date, date, date);
   const maxId = db.prepare('SELECT COALESCE(MAX(id),0) m FROM charge_requests').get().m;
   res.json({ date, summary, hourly, corporations, max_id: maxId });
 }));
@@ -109,7 +126,9 @@ router.get('/charge-requests/live', wrap((req, res) => {
       COUNT(CASE WHEN status='FAILED' THEN 1 END) f FROM charge_requests WHERE id > ? ${cond}`).get(...args);
   const maxId = db.prepare('SELECT COALESCE(MAX(id),0) m FROM charge_requests').get().m;
   const lastLog = db.prepare('SELECT COALESCE(MAX(id),0) m FROM inbound_logs').get().m;
-  res.json({ new_count: s.n, new_amount: s.a, new_records: s.recs, new_failed: s.f, max_id: maxId, last_log_id: lastLog });
+  const cancelStamp = db.prepare("SELECT COALESCE(MAX(cancelled_at),'') m, COUNT(*) n FROM charge_requests WHERE cancel_kind = 'APPROVAL_CANCEL'").get();
+  res.json({ new_count: s.n, new_amount: s.a, new_records: s.recs, new_failed: s.f, max_id: maxId, last_log_id: lastLog,
+    cancel_stamp: `${cancelStamp.m}#${cancelStamp.n}` });
 }));
 
 router.post('/charge-requests/:id/retry', wrap((req, res) => {
@@ -182,7 +201,13 @@ router.post('/notifications/test', wrap((req, res) => {
   const count = Math.max(1, Math.min(200, Number(b.count) || 5));
   const nid = b.notification_id || `TEST-${Date.now().toString(36).toUpperCase()}-${crypto.randomInt(1000, 9999)}`;
   let body;
-  if (b.mode === 'SUMMARY') {
+  if (b.mode === 'CANCEL') {
+    // 법인의 최근 통보 승인건(충전 완료) 중 count 건을 승인 취소
+    const targets = db.prepare(`SELECT external_ref FROM charge_requests WHERE corporation_id = ? AND source = 'NOTIFY'
+      AND status = 'COMPLETED' AND external_ref IS NOT NULL ORDER BY COALESCE(tx_at, requested_at) DESC LIMIT ?`).all(corp.id, count);
+    if (!targets.length) throw bad('취소할 통보 승인건이 없습니다. 먼저 건별 통보를 보내세요.');
+    body = { notification_id: nid, transactions: targets.map((t) => ({ type: 'CANCEL', original_approval_no: t.external_ref, reason: '테스트 취소' })) };
+  } else if (b.mode === 'SUMMARY') {
     const total = Number(String(b.total_amount ?? '').replace(/[,\s원]/g, '')) || count * (crypto.randomInt(8, 60) * 1000);
     body = { notification_id: nid, tx_count: count, total_amount: total };
   } else {

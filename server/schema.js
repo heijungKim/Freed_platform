@@ -204,6 +204,15 @@ export function migrate(db) {
   addCol('corporations', 'api_key_prefix', 'api_key_prefix TEXT');
   addCol('corporations', 'api_key_hash', 'api_key_hash TEXT');
   addCol('corporations', 'api_key_issued_at', 'api_key_issued_at TEXT');
+  // 승인 취소: cancel_kind = 'APPROVAL_CANCEL'(가맹점 거래 취소 → 취소건) | 'ADMIN'(입력 수정·삭제에 따른 정리, 취소건 아님)
+  addCol('charge_requests', 'cancel_kind', 'cancel_kind TEXT');
+  addCol('charge_requests', 'cancelled_at', 'cancelled_at TEXT');
+  addCol('charge_requests', 'cancel_ref', 'cancel_ref TEXT');
+  addCol('charge_requests', 'cancel_reason', 'cancel_reason TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_cr_cancel ON charge_requests(cancelled_at)');
+  addCol('inbound_logs', 'cancels', 'cancels INTEGER');
+  addCol('inbound_logs', 'cancel_amount', 'cancel_amount INTEGER');
+  addCol('inbound_logs', 'cancel_failed', 'cancel_failed INTEGER');
   const txCols = db.prepare('PRAGMA table_info(transactions)').all().map((c) => c.name);
   if (!txCols.includes('record_id')) db.exec('ALTER TABLE transactions ADD COLUMN record_id INTEGER');
   db.exec('CREATE INDEX IF NOT EXISTS idx_tx_record ON transactions(record_id)');

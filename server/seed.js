@@ -3,7 +3,7 @@ import { db, tx } from './db.js';
 import { hashPassword } from './auth.js';
 import { generateCardNo } from './routes/cards.js';
 import { newApprovalNo } from './ledger.js';
-import { allocateRecord } from './allocation.js';
+import { allocateRecord, cancelApproval } from './allocation.js';
 import { issueApiKey } from './apikeys.js';
 
 /** 사용자가 한 명도 없으면 기본 최고 관리자 계정을 생성 */
@@ -171,7 +171,7 @@ export function seedDemo() {
     for (const r of notifyRecs) {
       const nid = `ERP-${r.record_date.replace(/-/g, '')}-${String(r.id).padStart(4, '0')}`;
       db.prepare("UPDATE tx_records SET source = 'NOTIFY', external_id = ?, memo = ? WHERE id = ?").run(nid, `통보 ${nid}`, r.id);
-      db.prepare("UPDATE charge_requests SET source = 'NOTIFY' WHERE record_id = ?").run(r.id);
+      db.prepare("UPDATE charge_requests SET source = 'NOTIFY', external_ref = 'AP' || substr('00000000' || id, -8) WHERE record_id = ?").run(r.id);
       const c = db.prepare("SELECT COUNT(*) n, COUNT(CASE WHEN status='COMPLETED' THEN 1 END) ok, COUNT(CASE WHEN status='FAILED' THEN 1 END) f FROM charge_requests WHERE record_id = ?").get(r.id);
       db.prepare(`INSERT INTO inbound_logs (corporation_id, notification_id, status, http_status, mode, tx_count, total_amount, record_id,
         requests, completed, failed, client_ip, received_at) VALUES (?, ?, 'ACCEPTED', 201, 'SUMMARY', ?, ?, ?, ?, ?, ?, '10.0.0.' || ?, ?)`)
@@ -181,6 +181,15 @@ export function seedDemo() {
     db.prepare(`INSERT INTO inbound_logs (corporation_id, notification_id, status, http_status, error, client_ip, received_at)
       VALUES (?, 'ERP-RETRY-TEST', 'REJECTED', 400, 'total_amount 는 tx_count 이상의 정수여야 합니다.', '10.0.0.1', ?)`)
       .run(corpIds[0], `${fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2))} 23:41:07`);
+
+    // 승인 취소 데모: 최근 14일 충전 완료 거래 중 약 4% 를 가맹점 취소 (취소 시각 = 거래 후 10분~20시간, 현재 이전)
+    for (const cr of db.prepare(`SELECT id, tx_at FROM charge_requests WHERE status = 'COMPLETED' AND tx_at >= ?`).all(`${since14} 00:00:00`)) {
+      if (rand(1, 100) > 4) continue;
+      const t = new Date(cr.tx_at.replace(' ', 'T'));
+      const at = new Date(Math.min(now.getTime() - 60_000, t.getTime() + rand(10, 1200) * 60_000));
+      if (at <= t) continue;
+      cancelApproval(cr.id, { reason: choice(['고객 요청 취소', '결제 오류 취소', '중복 결제 취소', '상품 반품']), cancelled_at: fmtDateTime(at) });
+    }
 
     // 정산 데모: 그저께까지는 D+1 오전에 전액 정산, 어제 거래는 일부 법인만 정산 (나머지 미정산)
     const yesterday = fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));

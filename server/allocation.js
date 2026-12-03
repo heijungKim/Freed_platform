@@ -258,7 +258,8 @@ export function retryChargeRequest(id, { card_id } = {}, userId) {
 
 /** 배분된 충전 거래를 취소하고 카드 잔액을 되돌린다 (DB 트랜잭션 안에서 호출) */
 export function revertAllocation(recordId) {
-  db.prepare("UPDATE charge_requests SET status = 'CANCELLED' WHERE record_id = ? AND status IN ('REQUESTED','FAILED')").run(recordId);
+  db.prepare(`UPDATE charge_requests SET status = 'CANCELLED', cancel_kind = 'ADMIN', cancelled_at = ?
+    WHERE record_id = ? AND status IN ('REQUESTED','FAILED')`).run(nowStr(), recordId);
   const txs = db.prepare("SELECT id, card_id, amount FROM transactions WHERE record_id = ? AND status = 'APPROVED' AND type = 'CHARGE'").all(recordId);
   if (!txs.length) return 0;
   const byCard = new Map();
@@ -271,7 +272,8 @@ export function revertAllocation(recordId) {
   }
   for (const [cardId, amt] of byCard) db.prepare('UPDATE cards SET balance = balance - ? WHERE id = ?').run(amt, cardId);
   db.prepare("UPDATE transactions SET status = 'CANCELLED' WHERE record_id = ? AND status = 'APPROVED'").run(recordId);
-  db.prepare("UPDATE charge_requests SET status = 'CANCELLED' WHERE record_id = ? AND status = 'COMPLETED'").run(recordId);
+  db.prepare(`UPDATE charge_requests SET status = 'CANCELLED', cancel_kind = 'ADMIN', cancelled_at = ?
+    WHERE record_id = ? AND status = 'COMPLETED'`).run(nowStr(), recordId);
   return txs.length;
 }
 
@@ -351,12 +353,43 @@ export function updateAllocation(record, txId, { card_id, amount, merchant_name 
 }
 
 /** 충전 1건 삭제(취소) */
-export function removeAllocation(record, txId) {
+export function removeAllocation(record, txId, { reason } = {}) {
   const t = getAllocTx(record.id, txId);
+  const cr = db.prepare("SELECT id FROM charge_requests WHERE transaction_id = ? AND status = 'COMPLETED'").get(t.id);
+  if (cr) {
+    const r = cancelApproval(cr.id, { reason: reason || '관리자 승인 취소' });
+    if (!r.ok) throw bad(r.reason);
+    return syncRecordTotals(record.id);
+  }
   const card = db.prepare('SELECT * FROM cards WHERE id = ?').get(t.card_id);
-  if (card.balance < t.amount) throw bad(`카드 잔액(${card.balance.toLocaleString()}원)이 충전액보다 적어 삭제할 수 없습니다.`);
+  if (card.balance < t.amount) throw bad(`카드 잔액(${card.balance.toLocaleString()}원)이 충전액보다 적어 취소할 수 없습니다.`);
   db.prepare('UPDATE cards SET balance = balance - ? WHERE id = ?').run(t.amount, card.id);
   db.prepare("UPDATE transactions SET status = 'CANCELLED' WHERE id = ?").run(t.id);
-  db.prepare("UPDATE charge_requests SET status = 'CANCELLED' WHERE transaction_id = ?").run(t.id);
   return syncRecordTotals(record.id);
+}
+
+/**
+ * 승인 취소 (가맹점 거래 취소) → '취소건'. DB 트랜잭션 안에서 호출.
+ * 완료된 충전을 되돌리고(카드 잔액 차감) 충전 요청을 CANCELLED/APPROVAL_CANCEL 로 기록, 입력 합계 갱신.
+ * @returns {{ ok, reason? }} (예외를 던지지 않음)
+ */
+export function cancelApproval(crId, { reason, cancelled_at, cancel_ref } = {}) {
+  const cr = db.prepare('SELECT * FROM charge_requests WHERE id = ?').get(crId);
+  if (!cr) return { ok: false, reason: '충전 요청을 찾을 수 없습니다.' };
+  if (cr.status === 'CANCELLED') return { ok: false, reason: '이미 취소된 거래입니다.' };
+  if (cr.status === 'COMPLETED' && cr.transaction_id) {
+    const t = db.prepare('SELECT * FROM transactions WHERE id = ?').get(cr.transaction_id);
+    if (t && t.status === 'APPROVED') {
+      const card = db.prepare('SELECT * FROM cards WHERE id = ?').get(t.card_id);
+      if (card.balance < t.amount) {
+        return { ok: false, reason: `카드 ${card.card_no.slice(-4)} 잔액(${card.balance.toLocaleString()}원)이 취소 금액보다 적어 취소할 수 없습니다.` };
+      }
+      db.prepare('UPDATE cards SET balance = balance - ? WHERE id = ?').run(t.amount, card.id);
+      db.prepare("UPDATE transactions SET status = 'CANCELLED' WHERE id = ?").run(t.id);
+    }
+  }
+  db.prepare(`UPDATE charge_requests SET status = 'CANCELLED', cancel_kind = 'APPROVAL_CANCEL', cancelled_at = ?, cancel_ref = ?, cancel_reason = ?
+    WHERE id = ?`).run(cancelled_at || nowStr(), cancel_ref ?? null, reason ?? null, crId);
+  if (cr.record_id) syncRecordTotals(cr.record_id);
+  return { ok: true, amount: cr.amount };
 }
