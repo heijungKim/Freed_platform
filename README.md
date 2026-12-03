@@ -9,7 +9,9 @@
 
 ## GitHub Pages 데모
 
-https://heijungkim.github.io/Freed_platform/ — 설치 없이 링크로 바로 접속 (관리자 `admin` / `admin1234`)
+https://heijungkim.github.io/Freed_platform/ — 설치 없이 링크로 바로 접속, **열면 자동으로 관리자(admin) 접속** (로그아웃한 창에서는 로그인 화면 → '관리자로 바로 접속' 버튼)
+
+- 자동 접속은 데모 빌드에만 있습니다. 실제 서버(`npm start`)는 관리자 로그인이 필요합니다.
 
 - 서버 코드(`server/routes`, 거래·잔액 로직, 관리자 인증)를 그대로 브라우저 안에서 실행합니다 (SQLite WASM).
 - **데이터는 접속한 각자의 브라우저에만 저장**되며 다른 사람과 공유되지 않습니다. 사이드바의 "데모 데이터 초기화"로 처음 상태로 돌릴 수 있습니다.

@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { api, IS_DEMO, setUnauthorizedHandler } from './api.js';
+import { api, IS_DEMO, DEMO_ADMIN, autoLoginEnabled, setAutoLogin, setUnauthorizedHandler } from './api.js';
 import { FeedbackProvider, FormModal, useConfirm, useToast } from './components/ui.jsx';
 import { LABELS } from './format.js';
 import Login from './pages/Login.jsx';
@@ -50,12 +50,28 @@ export default function App() {
   const location = useLocation();
 
   useEffect(() => {
-    setUnauthorizedHandler(() => setUser(null));
-    api.get('/auth/me').then((d) => setUser(d.user)).catch(() => setUser(null));
+    // 401 처리기는 첫 세션 확인이 끝난 뒤에 등록 (확인 중 401 로 원래 주소가 사라지지 않도록)
+    const ready = () => setUnauthorizedHandler(() => setUser(null));
+    api.get('/auth/me')
+      .then((d) => { ready(); setUser(d.user); })
+      .catch(async () => {
+        // 데모: 세션이 없으면 관리자로 자동 접속
+        if (autoLoginEnabled()) {
+          try {
+            const { user: u } = await api.post('/auth/login', DEMO_ADMIN);
+            ready();
+            setUser(u);
+            return;
+          } catch { /* 비밀번호를 바꾼 경우 등 → 로그인 화면 */ }
+        }
+        ready();
+        setUser(null);
+      });
   }, []);
 
   const logout = async () => {
     await api.post('/auth/logout').catch(() => {});
+    setAutoLogin(false); // 데모: 로그아웃한 창에서는 자동 접속 안 함
     setUser(null);
     navigate('/login');
   };
@@ -69,7 +85,7 @@ export default function App() {
           <Route path="/login" element={user ? <Navigate to="/stats" replace /> : <Login />} />
           <Route
             path="/*"
-            element={user ? <Shell /> : <Navigate to="/login" replace state={{ from: location.pathname }} />}
+            element={user ? <Shell /> : <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />}
           />
         </Routes>
       </FeedbackProvider>

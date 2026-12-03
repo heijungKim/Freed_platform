@@ -4,6 +4,23 @@ export function setUnauthorizedHandler(fn) { onUnauthorized = fn; }
 /** GitHub Pages 데모 빌드 여부 (서버 없이 브라우저 안에서 동작) */
 export const IS_DEMO = import.meta.env.MODE === 'demo';
 
+/**
+ * 데모(GitHub Pages) 전용 자동 관리자 접속.
+ * 실제 서버 빌드에서는 항상 false → 로그인 화면 유지 (관리자 전용 보안).
+ * 로그아웃하면 그 창(sessionStorage)에서는 자동 접속을 멈춘다.
+ */
+// import.meta.env.MODE 비교는 빌드 시 상수로 바뀌어, 서버용 빌드에서는 아래 데모 값이 번들에서 제거된다
+const NO_AUTO_KEY = import.meta.env.MODE === 'demo' ? 'freed-erp-no-autologin' : '';
+export const DEMO_ADMIN = import.meta.env.MODE === 'demo' ? { username: 'admin', password: 'admin1234' } : null;
+export const autoLoginEnabled = () => {
+  if (import.meta.env.MODE !== 'demo') return false;
+  try { return sessionStorage.getItem(NO_AUTO_KEY) !== '1'; } catch { return true; }
+};
+export const setAutoLogin = (on) => {
+  if (import.meta.env.MODE !== 'demo') return;
+  try { if (on) sessionStorage.removeItem(NO_AUTO_KEY); else sessionStorage.setItem(NO_AUTO_KEY, '1'); } catch { /* ignore */ }
+};
+
 async function send(method, url, body) {
   if (import.meta.env.MODE === 'demo') {
     const { handle } = await import('./demo/server.js');
