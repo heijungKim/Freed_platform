@@ -387,7 +387,8 @@ test('통보 수신 → 충전 요청 (실시간 흐름)', async () => {
 
   // 인증 실패
   assert.equal((await send(null, { notification_id: 'x' })).status, 401);
-  assert.equal((await send(key.slice(0, -1) + '0', { notification_id: 'x' })).status, 401);
+  const wrongKey = key.slice(0, -1) + (key.endsWith('0') ? '1' : '0'); // 마지막 글자를 반드시 다르게
+  assert.equal((await send(wrongKey, { notification_id: 'x' })).status, 401);
 
   // 카드 없는 상태에서 통보 → 접수는 되고 충전 요청은 실패로 남음
   const items = [
