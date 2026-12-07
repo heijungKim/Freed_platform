@@ -531,6 +531,14 @@ test('통보 수신 → 충전 요청 (실시간 흐름)', async () => {
   assert.equal(cd2.summary.cards, 3);
   assert.ok(cd2.rows.every((r) => r.balance !== undefined));
   assert.equal(cd2.summary.balance, (await call('GET', `/cards?corporation_id=${corp.id}`)).body.totalBalance);
+  // 카드 → 가맹점 → 건별: 카드별 가맹점 합 = 카드 정산 대상, 전체 법인 모드
+  for (const r of cd2.rows.filter((x) => x.card_id)) {
+    assert.equal(r.merchants.reduce((t, m) => t + m.net_amount, 0), r.net_amount);
+    for (const m of r.merchants) assert.equal(m.items.length, m.approve_count + m.cancel_count);
+  }
+  const all2 = (await call('GET', '/settlements/cards?date=2031-06-02')).body;
+  assert.ok(all2.rows.some((r) => r.corporation_id === corp.id));
+  assert.equal(all2.summary.net_amount, (await call('GET', '/settlements/summary?date=2031-06-02')).body.tx_amount);
   // 승인 없이 취소만 있는 날 → 차감 이월
   const cxOnly = await send(key, { notification_id: 'C-003', transactions: [{ type: 'CANCEL', original_approval_no: 'A3', cancelled_at: '2031-06-05 09:00:00' }] });
   assert.equal(cxOnly.body.cancelled, 1);

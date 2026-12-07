@@ -596,3 +596,15 @@ select.col-filter.on { color: var(--primary); }
 .corp-settle-foot { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--border); font-size: 13px; background: var(--surface-2); }
 .corp-settle-foot .spacer { flex: 1; }
 .total-row.card-total { grid-template-columns: 1fr auto auto auto; }
+
+/* ---------- 카드 → 가맹점 드릴다운 ---------- */
+.drill-crumb { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 13px; flex-wrap: wrap; }
+.drill-crumb span { color: var(--muted); }
+.drill-crumb button { font: inherit; border: 0; background: none; color: var(--primary); cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.drill-crumb button:hover { background: var(--primary-soft); }
+.drill-crumb button.on { color: var(--text); font-weight: 600; cursor: default; background: none; }
+.drill-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.drill-nums { display: flex; gap: 14px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+.drill-nums b { color: var(--text); font-variant-numeric: tabular-nums; }
+.drill-nums .cancel-text b, .drill-nums .neg-text b { color: var(--red); }
+.drill-table .table td { padding: 9px 14px; }

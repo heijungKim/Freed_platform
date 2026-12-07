@@ -170,7 +170,7 @@ export default function Settlements() {
         </div>
 
         {corpId ? (
-          <CardTable data={cardData} onOpen={() => setMerchantOf({ date, corporation_id: Number(corpId), corporation_name: selected?.corporation_name, tab: 'cards' })} />
+          <CardTable data={cardData} onOpen={(r) => setMerchantOf({ date, corporation_id: Number(corpId), corporation_name: selected?.corporation_name, tab: 'cards', card_key: r.id })} />
         ) : (
         <DataTable
           pageSize={PAGE}
@@ -295,30 +295,13 @@ export default function Settlements() {
   );
 }
 
-/* ---------- 가맹점별 정산 상세 ---------- */
+/* ---------- 정산 상세 팝업: 카드별(카드 → 가맹점 → 건별) / 가맹점별 ---------- */
 function MerchantModal({ target, onClose, onGoDate }) {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState('');
-  const [picked, setPicked] = useState(null);
-  const [tab, setTab] = useState(target.corporation_id ? (target.tab || 'cards') : 'merchants');
-  const [cards, setCards] = useState(null);
-  useEffect(() => {
-    if (!target.corporation_id) return;
-    api.get('/settlements/cards', { date: target.date, corporation_id: target.corporation_id }).then(setCards).catch(() => {});
-  }, [target.date, target.corporation_id]);
-  useEffect(() => {
-    api.get('/settlements/merchants', { date: target.date, corporation_id: target.corporation_id || undefined })
-      .then((d) => { setData(d); setPicked(null); }).catch((e) => setError(e.message));
-  }, [target.date, target.corporation_id]);
-  const s = data?.summary || {};
-  const rows = data?.rows || [];
-  const sel = rows.find((r) => r.merchant_name === picked);
-  const many = !target.corporation_id;
-
+  const [tab, setTab] = useState(target.tab === 'merchants' ? 'merchants' : 'cards');
   return (
     <Modal
       title={`정산 상세 · ${short(target.date)} · ${target.corporation_name || '전체 법인'}`}
-      width={940}
+      width={980}
       onClose={onClose}
       footer={(
         <>
@@ -327,86 +310,217 @@ function MerchantModal({ target, onClose, onGoDate }) {
         </>
       )}
     >
+      <div className="seg" style={{ marginBottom: 10 }}>
+        <button className={tab === 'cards' ? 'on' : ''} onClick={() => setTab('cards')}>카드별 (카드 → 가맹점)</button>
+        <button className={tab === 'merchants' ? 'on' : ''} onClick={() => setTab('merchants')}>가맹점별 합계</button>
+      </div>
+      {tab === 'cards' ? <CardDrill target={target} /> : <MerchantSummary target={target} />}
+    </Modal>
+  );
+}
+
+/** 건별 거래 표 (승인/취소) */
+function ItemTable({ items, showCorp }) {
+  return (
+    <DataTable
+      rows={items.map((it) => ({ ...it, id: `${it.kind}-${it.id}` }))}
+      pageSize={10}
+      columns={[
+        { key: 'kind', label: '구분', width: 80, render: (it) => (it.kind === 'CANCEL'
+          ? <span className="badge badge-red" title={it.cancel_reason || ''}>취소</span> : <span className="badge badge-green">승인</span>) },
+        { key: 'at', label: '시각', render: (it) => (
+          <div className="stack"><span className="tx-time">{String(it.at).slice(0, 16)}</span>
+            {it.kind === 'CANCEL' && it.orig_at && <small className="muted">원거래 {String(it.orig_at).slice(5, 16)}</small>}</div>
+        ) },
+        { key: 'amount', label: '금액', align: 'right', render: (it) => <span className={`num b ${it.kind === 'CANCEL' ? 'cancel-text' : ''}`}>{it.kind === 'CANCEL' ? '−' : ''}{won(it.amount)}</span> },
+        ...(showCorp ? [{ key: 'corporation_name', label: '법인' }] : []),
+        { key: 'status', label: '충전', render: (it) => (it.kind === 'CANCEL' ? <span className="muted">충전 차감</span>
+          : it.status === 'FAILED' || it.status === 'REQUESTED' ? <span className="badge badge-red" title={it.fail_reason || ''}>충전 필요</span>
+            : <span className="badge badge-gray">충전 완료</span>) },
+      ]}
+    />
+  );
+}
+
+/** 카드 → 가맹점 → 건별 */
+function CardDrill({ target }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [cardKey, setCardKey] = useState(target.card_key ?? null);
+  const [merchant, setMerchant] = useState(null);
+  useEffect(() => {
+    api.get('/settlements/cards', { date: target.date, corporation_id: target.corporation_id || undefined })
+      .then(setData).catch((e) => setError(e.message));
+  }, [target.date, target.corporation_id]);
+  const many = !target.corporation_id;
+  const rows = data?.rows || [];
+  const card = rows.find((r) => String(r.id) === String(cardKey));
+  const m = card?.merchants.find((x) => x.merchant_name === merchant);
+  const s = data?.summary || {};
+  const cardLabel = (r) => (r.card_no ? `${fmtCard(r.card_no)} · ${r.holder_name}` : r.holder_name);
+
+  return (
+    <div className="modal-board">
       {error && <div className="alert">{error}</div>}
-      {target.corporation_id && (
-        <div className="seg" style={{ marginBottom: 10 }}>
-          <button className={tab === 'cards' ? 'on' : ''} onClick={() => setTab('cards')}>카드별</button>
-          <button className={tab === 'merchants' ? 'on' : ''} onClick={() => setTab('merchants')}>가맹점별</button>
-        </div>
-      )}
-      {tab === 'cards' && target.corporation_id ? (
-        <div className="modal-board">
-          {cards && (
-            <div className="sum-blocks">
-              <div className={`sum-block net ${cards.summary.net_amount < 0 ? 'neg' : ''}`}><label>정산 대상</label><b>{cards.summary.net_amount < 0 ? '−' : ''}{won(Math.abs(cards.summary.net_amount))}</b><small>승인 {won(cards.summary.approve_amount)} − 취소 {won(cards.summary.cancel_amount)}</small></div>
-              <div className="sum-block ok"><label>충전 완료</label><b>{won(cards.summary.charged_amount)}</b><small>그날 실제 충전 (순액)</small></div>
-              <div className={`sum-block ${cards.summary.need_amount ? 'warn' : ''}`}><label>충전 필요</label><b>{won(cards.summary.need_amount)}</b><small>{num(cards.summary.need_count)}건</small></div>
-              <div className="sum-block"><label>카드 잔액 (현재)</label><b>{won(cards.summary.balance)}</b><small>{num(cards.summary.cards)}장</small></div>
-            </div>
-          )}
-          <CardTable data={cards} plain />
-        </div>
-      ) : (
-      <div className="modal-board">
-        <div className="sum-blocks">
-          <div className="sum-block"><label>승인</label><b>{won(s.approve_amount)}</b><small>{num(s.approve_count)}건</small></div>
-          <div className={`sum-block cancel ${s.cancel_amount ? '' : 'zero'}`}><label>취소</label><b>{s.cancel_amount ? `−${won(s.cancel_amount)}` : '0원'}</b><small>{num(s.cancel_count)}건</small></div>
-          <div className={`sum-block net ${s.net_amount < 0 ? 'neg' : ''}`}><label>정산 대상</label><b>{s.net_amount < 0 ? '−' : ''}{won(Math.abs(s.net_amount || 0))}</b><small>정산일 {data ? short(data.settle_date) : ''}</small></div>
-          <div className="sum-block"><label>가맹점</label><b>{num(data?.merchants)}곳</b><small>{many ? '전체 법인' : target.corporation_name}</small></div>
-        </div>
-        <div className="merchant-table">
+      <div className="sum-blocks">
+        <div className={`sum-block net ${s.net_amount < 0 ? 'neg' : ''}`}><label>정산 대상</label><b>{s.net_amount < 0 ? '−' : ''}{won(Math.abs(s.net_amount || 0))}</b>
+          <small>승인 {won(s.approve_amount)} − 취소 {won(s.cancel_amount)}</small></div>
+        <div className="sum-block ok"><label>충전 완료</label><b>{won(s.charged_amount)}</b><small>그날 실제 충전 (순액)</small></div>
+        <div className={`sum-block ${s.need_amount ? 'warn' : ''}`}><label>충전 필요</label><b>{won(s.need_amount)}</b><small>{num(s.need_count)}건</small></div>
+        <div className="sum-block"><label>카드 · 가맹점</label><b>{num(s.cards)}장 · {num(s.merchants)}곳</b><small>잔액 {won(s.balance)}</small></div>
+      </div>
+
+      {/* 위치 표시: 전체 카드 › 카드 › 가맹점 */}
+      <div className="drill-crumb">
+        <button type="button" className={!card ? 'on' : ''} onClick={() => { setCardKey(null); setMerchant(null); }}>카드 {num(rows.length)}개</button>
+        {card && <><span>›</span><button type="button" className={!m ? 'on' : ''} onClick={() => setMerchant(null)}>{cardLabel(card)}</button></>}
+        {m && <><span>›</span><button type="button" className="on">{m.merchant_name}</button></>}
+      </div>
+
+      {!card && (
+        <div className="drill-table">
           <DataTable
             loading={!data}
-            rows={rows.map((r) => (r.merchant_name === picked ? { ...r, _focus: true } : r))}
-            onRowClick={(r) => setPicked((p) => (p === r.merchant_name ? null : r.merchant_name))}
-            rowTitle="클릭하여 이 가맹점의 거래 보기"
-            empty="이 날 거래가 없습니다."
+            rows={rows}
+            pageSize={8}
+            onRowClick={(r) => { setCardKey(r.id); setMerchant(null); }}
+            rowTitle="클릭하여 이 카드에 할당된 가맹점 보기"
+            empty="이 날 거래가 있는 카드가 없습니다."
             columns={[
-              { key: 'merchant_name', label: '가맹점', filter: true, render: (r) => (
-                <div className="tx-merchant">
-                  <strong className={r.plain ? 'muted' : ''}>{r.merchant_name}</strong>
-                  {many && <small>{r.corporations.join(', ')}</small>}
+              { key: 'card_no', label: '카드', filter: true, render: (r) => (
+                <div className="stack">
+                  <span className={r.card_no ? 'mono' : 'neg-text'}>{r.card_no ? fmtCard(r.card_no) : r.holder_name}</span>
+                  <small className="muted">{r.card_no ? r.holder_name : ''}{many ? `${r.card_no ? ' · ' : ''}${r.corporation_name}` : ''}{r.status && r.status !== 'ACTIVE' ? ` · ${LABELS.cardStatus[r.status]}` : ''}</small>
                 </div>
               ) },
+              { key: 'merchant_count', label: '가맹점', align: 'right', render: (r) => (r.merchant_count ? `${num(r.merchant_count)}곳` : <span className="muted">-</span>) },
               { key: 'approve_amount', label: '승인', align: 'right', filter: true, render: (r) => <span><Amt v={r.approve_amount} /><Cnt v={r.approve_count} /></span> },
               { key: 'cancel_amount', label: '취소', align: 'right', filter: true, render: (r) => <span><Amt v={r.cancel_amount} minus /><Cnt v={r.cancel_count} /></span> },
               { key: 'net_amount', label: '정산 대상', align: 'right', filter: true,
-                render: (r) => <span className={`num b ${r.net_amount < 0 ? 'cancel-text' : ''}`}>{r.net_amount < 0 ? '−' : ''}{won(Math.abs(r.net_amount))}</span> },
-              { key: 'share', label: '비중', align: 'right', width: 90,
-                render: (r) => <small className="muted">{s.net_amount > 0 && r.net_amount > 0 ? `${((r.net_amount / s.net_amount) * 100).toFixed(1)}%` : '-'}</small> },
+                render: (r) => (r.net_amount ? <span className={`num b ${r.net_amount < 0 ? 'cancel-text' : ''}`}>{r.net_amount < 0 ? '−' : ''}{won(Math.abs(r.net_amount))}</span> : <span className="muted">-</span>) },
+              { key: 'need_amount', label: '충전 필요', align: 'right', render: (r) => (r.need_amount ? <span className="num b neg-text">{won(r.need_amount)}</span> : <span className="muted">-</span>) },
+              { key: 'balance', label: '현재 잔액', align: 'right', render: (r) => (r.balance === null || r.balance === undefined ? '-' : <span className="num">{won(r.balance)}</span>) },
             ]}
           />
         </div>
-        {sel && (
-          <div className="merchant-items">
-            <div className="merchant-items-head">
-              <strong>{sel.merchant_name}</strong>
-              <span className="muted">승인 {num(sel.approve_count)}건 · 취소 {num(sel.cancel_count)}건</span>
-              <button className="btn btn-sm" onClick={() => setPicked(null)}>닫기</button>
-            </div>
-            {sel.plain ? (
-              <p className="muted" style={{ padding: '10px 14px', margin: 0, fontSize: 13 }}>카드에 배분되지 않은 합계 입력이라 건별 거래 정보가 없습니다.</p>
-            ) : (
-              <DataTable
-                rows={sel.items.map((it) => ({ ...it, id: `${it.kind}-${it.id}` }))}
-                columns={[
-                  { key: 'kind', label: '구분', width: 80, render: (it) => (it.kind === 'CANCEL'
-                    ? <span className="badge badge-red" title={it.cancel_reason || ''}>취소</span> : <span className="badge badge-green">승인</span>) },
-                  { key: 'at', label: '시각', render: (it) => (
-                    <div className="stack"><span className="tx-time">{String(it.at).slice(0, 16)}</span>
-                      {it.kind === 'CANCEL' && <small className="muted">원거래 {String(it.orig_at).slice(5, 16)}</small>}</div>
-                  ) },
-                  { key: 'amount', label: '금액', align: 'right', render: (it) => <span className={`num b ${it.kind === 'CANCEL' ? 'cancel-text' : ''}`}>{it.kind === 'CANCEL' ? '−' : ''}{won(it.amount)}</span> },
-                  ...(many ? [{ key: 'corporation_name', label: '법인' }] : []),
-                  { key: 'card_no', label: '카드', render: (it) => (it.card_no ? <span className="mono">{fmtCard(it.card_no)}</span> : '-') },
-                ]}
-              />
-            )}
-          </div>
-        )}
-      </div>
       )}
-    </Modal>
+
+      {card && !m && (
+        <div className="drill-table">
+          <div className="drill-head">
+            <div className="stack">
+              <strong className={card.card_no ? 'mono' : ''}>{cardLabel(card)}</strong>
+              <small className="muted">{card.corporation_name}{card.issuer_name ? ` · ${card.issuer_name}` : ''}
+                {card.balance !== null && card.balance !== undefined ? ` · 잔액 ${won(card.balance)}${card.limit_amount ? ` / 한도 ${won(card.limit_amount)}` : ''}` : ''}</small>
+            </div>
+            <div className="drill-nums">
+              <span>정산 대상 <b>{won(card.net_amount)}</b></span>
+              {card.need_amount > 0 && <span className="neg-text">충전 필요 <b>{won(card.need_amount)}</b></span>}
+            </div>
+          </div>
+          {card.plain ? (
+            <p className="muted" style={{ padding: '12px 14px', margin: 0, fontSize: 13 }}>카드에 배분되지 않은 합계 입력이라 가맹점·건별 정보가 없습니다.</p>
+          ) : (
+            <DataTable
+              rows={card.merchants}
+              pageSize={8}
+              onRowClick={(x) => setMerchant(x.merchant_name)}
+              rowTitle="클릭하여 이 가맹점의 거래 보기"
+              empty="이 날 이 카드의 거래가 없습니다."
+              columns={[
+                { key: 'merchant_name', label: '가맹점', filter: true, render: (x) => <strong>{x.merchant_name}</strong> },
+                { key: 'approve_amount', label: '승인', align: 'right', filter: true, render: (x) => <span><Amt v={x.approve_amount} /><Cnt v={x.approve_count} /></span> },
+                { key: 'cancel_amount', label: '취소', align: 'right', filter: true, render: (x) => <span><Amt v={x.cancel_amount} minus /><Cnt v={x.cancel_count} /></span> },
+                { key: 'net_amount', label: '정산 대상', align: 'right', filter: true,
+                  render: (x) => <span className={`num b ${x.net_amount < 0 ? 'cancel-text' : ''}`}>{x.net_amount < 0 ? '−' : ''}{won(Math.abs(x.net_amount))}</span> },
+                { key: 'need_amount', label: '충전 필요', align: 'right', render: (x) => (x.need_amount ? <span className="num neg-text">{won(x.need_amount)}</span> : <span className="muted">-</span>) },
+                { key: 'share', label: '비중', align: 'right', width: 80,
+                  render: (x) => <small className="muted">{card.net_amount > 0 && x.net_amount > 0 ? `${((x.net_amount / card.net_amount) * 100).toFixed(1)}%` : '-'}</small> },
+              ]}
+            />
+          )}
+        </div>
+      )}
+
+      {card && m && (
+        <div className="drill-table">
+          <div className="drill-head">
+            <div className="stack">
+              <strong>{m.merchant_name}</strong>
+              <small className="muted">{cardLabel(card)} · {card.corporation_name}</small>
+            </div>
+            <div className="drill-nums">
+              <span>승인 <b>{won(m.approve_amount)}</b> {num(m.approve_count)}건</span>
+              {m.cancel_count > 0 && <span className="cancel-text">취소 <b>−{won(m.cancel_amount)}</b> {num(m.cancel_count)}건</span>}
+              <span>정산 대상 <b>{won(m.net_amount)}</b></span>
+            </div>
+          </div>
+          <ItemTable items={m.items} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 가맹점별 합계 (카드 구분 없이) */
+function MerchantSummary({ target }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [picked, setPicked] = useState(null);
+  useEffect(() => {
+    api.get('/settlements/merchants', { date: target.date, corporation_id: target.corporation_id || undefined })
+      .then((d) => { setData(d); setPicked(null); }).catch((e) => setError(e.message));
+  }, [target.date, target.corporation_id]);
+  const s = data?.summary || {};
+  const rows = data?.rows || [];
+  const sel = rows.find((r) => r.merchant_name === picked);
+  const many = !target.corporation_id;
+  return (
+    <div className="modal-board">
+      {error && <div className="alert">{error}</div>}
+      <div className="sum-blocks">
+        <div className="sum-block"><label>승인</label><b>{won(s.approve_amount)}</b><small>{num(s.approve_count)}건</small></div>
+        <div className={`sum-block cancel ${s.cancel_amount ? '' : 'zero'}`}><label>취소</label><b>{s.cancel_amount ? `−${won(s.cancel_amount)}` : '0원'}</b><small>{num(s.cancel_count)}건</small></div>
+        <div className={`sum-block net ${s.net_amount < 0 ? 'neg' : ''}`}><label>정산 대상</label><b>{s.net_amount < 0 ? '−' : ''}{won(Math.abs(s.net_amount || 0))}</b><small>정산일 {data ? short(data.settle_date) : ''}</small></div>
+        <div className="sum-block"><label>가맹점</label><b>{num(data?.merchants)}곳</b><small>{many ? '전체 법인' : target.corporation_name}</small></div>
+      </div>
+      <div className="merchant-table">
+        <DataTable
+          loading={!data}
+          rows={rows.map((r) => (r.merchant_name === picked ? { ...r, _focus: true } : r))}
+          pageSize={10}
+          onRowClick={(r) => setPicked((p) => (p === r.merchant_name ? null : r.merchant_name))}
+          rowTitle="클릭하여 이 가맹점의 거래 보기"
+          empty="이 날 거래가 없습니다."
+          columns={[
+            { key: 'merchant_name', label: '가맹점', filter: true, render: (r) => (
+              <div className="tx-merchant">
+                <strong className={r.plain ? 'muted' : ''}>{r.merchant_name}</strong>
+                {many && <small>{r.corporations.join(', ')}</small>}
+              </div>
+            ) },
+            { key: 'approve_amount', label: '승인', align: 'right', filter: true, render: (r) => <span><Amt v={r.approve_amount} /><Cnt v={r.approve_count} /></span> },
+            { key: 'cancel_amount', label: '취소', align: 'right', filter: true, render: (r) => <span><Amt v={r.cancel_amount} minus /><Cnt v={r.cancel_count} /></span> },
+            { key: 'net_amount', label: '정산 대상', align: 'right', filter: true,
+              render: (r) => <span className={`num b ${r.net_amount < 0 ? 'cancel-text' : ''}`}>{r.net_amount < 0 ? '−' : ''}{won(Math.abs(r.net_amount))}</span> },
+            { key: 'share', label: '비중', align: 'right', width: 90,
+              render: (r) => <small className="muted">{s.net_amount > 0 && r.net_amount > 0 ? `${((r.net_amount / s.net_amount) * 100).toFixed(1)}%` : '-'}</small> },
+          ]}
+        />
+      </div>
+      {sel && (
+        <div className="merchant-items">
+          <div className="merchant-items-head">
+            <strong>{sel.merchant_name}</strong>
+            <span className="muted">승인 {num(sel.approve_count)}건 · 취소 {num(sel.cancel_count)}건</span>
+            <button className="btn btn-sm" onClick={() => setPicked(null)}>닫기</button>
+          </div>
+          {sel.plain
+            ? <p className="muted" style={{ padding: '10px 14px', margin: 0, fontSize: 13 }}>카드에 배분되지 않은 합계 입력이라 건별 거래 정보가 없습니다.</p>
+            : <ItemTable items={sel.items} showCorp={many} />}
+        </div>
+      )}
+    </div>
   );
 }
 
