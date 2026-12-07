@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, IS_DEMO } from '../api.js';
 import { useList, useOptions } from '../hooks.js';
-import { Badge, DataTable, FormModal, Modal, PageHeader, Pagination, StatCard, useConfirm, useToast } from '../components/ui.jsx';
+import { Badge, CorpTabs, DataTable, FormModal, Modal, PageHeader, Pagination, StatCard, useConfirm, useToast } from '../components/ui.jsx';
 import { daysAgo, fmtCard, LABELS, num, today, won } from '../format.js';
 
 const opts = (o) => Object.entries(o).map(([value, label]) => ({ value, label }));
@@ -121,15 +121,13 @@ export default function ChargeRequests() {
         </div>
       </div>
 
-      <div className="corp-tabs" role="tablist" aria-label="법인 선택">
-        <button type="button" role="tab" aria-selected={!corpId} className={`corp-tab ${!corpId ? 'on' : ''}`} onClick={() => selectCorp('')}>전체 법인</button>
-        {corps.filter((c) => c.status === 'ACTIVE' || String(c.id) === corpId).map((c) => (
-          <button key={c.id} type="button" role="tab" aria-selected={String(c.id) === corpId}
-            className={`corp-tab ${String(c.id) === corpId ? 'on' : ''}`} onClick={() => selectCorp(c.id)}>
-            {c.name} <span className="cnt">카드 {num(c.active_card_count)}</span>
-          </button>
-        ))}
-      </div>
+      <CorpTabs
+        value={corpId}
+        onChange={selectCorp}
+        items={corps.filter((c) => c.status === 'ACTIVE' || String(c.id) === corpId)
+          .sort((a, b) => b.active_card_count - a.active_card_count)
+          .map((c) => ({ id: c.id, name: c.name, badge: `카드 ${num(c.active_card_count)}` }))}
+      />
 
       <div className="filter-bar">
         <div className="range-picker">

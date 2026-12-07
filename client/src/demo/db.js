@@ -7,7 +7,7 @@ import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import { SCHEMA, migrate, migrateData } from '../../../server/schema.js';
 import { pickMerchant } from '../../../server/merchants.js';
 
-const STORAGE_KEY = 'freed-erp-demo-db-v10';
+const STORAGE_KEY = 'freed-erp-demo-db-v12';
 let raw = null; // sql.js Database
 let dirty = false;
 
@@ -51,37 +51,61 @@ export function tx(fn) {
   }
 }
 
-function load() {
+/* ---------- 저장소: IndexedDB (localStorage 5MB 한도 회피), 실패 시 메모리만 ---------- */
+const IDB_NAME = 'freed-erp-demo';
+const IDB_STORE = 'db';
+function idb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('no indexedDB'));
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbOp(mode, fn) {
+  const conn = await idb();
+  return new Promise((resolve, reject) => {
+    const t = conn.transaction(IDB_STORE, mode);
+    const r = fn(t.objectStore(IDB_STORE));
+    t.oncomplete = () => { conn.close(); resolve(r?.result); };
+    t.onerror = () => { conn.close(); reject(t.error); };
+  });
+}
+async function load() {
   try {
-    const b64 = localStorage.getItem(STORAGE_KEY);
-    if (!b64) return null;
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return bytes;
+    const v = await idbOp('readonly', (st) => st.get(STORAGE_KEY));
+    return v ? new Uint8Array(v) : null;
   } catch { return null; }
 }
 
 /** 변경된 DB를 브라우저(localStorage)에 저장 */
+let saveTimer = null;
 export function persist() {
   if (!dirty || !raw) return;
-  try {
-    const bytes = raw.export();
-    let bin = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    localStorage.setItem(STORAGE_KEY, btoa(bin));
-    dirty = false;
-  } catch { /* 저장 불가(시크릿 모드 등) → 메모리에서만 동작 */ }
+  // 연속 변경은 모아서 한 번에 저장
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      const bytes = raw.export();
+      dirty = false;
+      idbOp('readwrite', (st) => st.put(bytes, STORAGE_KEY)).catch(() => { /* 저장 불가 → 메모리에서만 동작 */ });
+    } catch { /* ignore */ }
+  }, 300);
 }
 
-export function resetStorage() {
-  try { localStorage.removeItem(STORAGE_KEY); } catch { /* ignore */ }
+export async function resetStorage() {
+  clearTimeout(saveTimer);
+  dirty = false;
+  try { await idbOp('readwrite', (st) => st.delete(STORAGE_KEY)); } catch { /* ignore */ }
 }
 
 /** @returns true 이면 새 DB (시드 필요) */
 export async function initDb() {
   const SQL = await initSqlJs({ locateFile: () => wasmUrl });
-  const saved = load();
+  // 이전 버전이 localStorage 에 남긴 데모 DB 정리
+  try { Object.keys(localStorage).filter((k) => k.startsWith('freed-erp-demo-db-')).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+  const saved = await load();
   try {
     raw = saved ? new SQL.Database(saved) : new SQL.Database();
   } catch {

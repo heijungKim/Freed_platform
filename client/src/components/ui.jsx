@@ -200,7 +200,8 @@ export const useToast = () => useContext(ToastCtx);
  *   - colFilters + onColFilter 를 넘기면 서버 필터(부모가 API 호출)
  *   - 넘기지 않으면 현재 rows 를 화면에서 바로 거른다 (집계·팝업 등 전체가 로드된 표)
  */
-export function DataTable({ columns, rows, loading, empty = '데이터가 없습니다.', onRowClick, colFilters, onColFilter, rowTitle }) {
+/** pageSize: 화면에서 나누는 페이지 크기 (서버 페이징이 아닌 표에서 사용, 헤더 필터 적용 후 나눔) */
+export function DataTable({ columns, rows, loading, empty = '데이터가 없습니다.', onRowClick, colFilters, onColFilter, rowTitle, pageSize }) {
   const [localFilters, setLocalFilters] = useState({});
   const serverMode = Boolean(onColFilter);
   const values = serverMode ? colFilters || {} : localFilters;
@@ -229,6 +230,13 @@ export function DataTable({ columns, rows, loading, empty = '데이터가 없습
   }
 
   const activeCount = columns.filter((c) => c.filter && values[c.key]).length;
+  // 화면 페이지 나눔
+  const [page, setPage] = useState(1);
+  const filteredTotal = shown.length;
+  const pages = pageSize ? Math.max(1, Math.ceil(filteredTotal / pageSize)) : 1;
+  useEffect(() => { setPage(1); }, [rows, JSON.stringify(localFilters)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const curPage = Math.min(page, pages);
+  if (pageSize) shown = shown.slice((curPage - 1) * pageSize, curPage * pageSize);
 
   return (
     <>
@@ -274,7 +282,42 @@ export function DataTable({ columns, rows, loading, empty = '데이터가 없습
         </tbody>
       </table>
     </div>
+    {pageSize && filteredTotal > 0 && <Pagination page={curPage} size={pageSize} total={filteredTotal} onChange={setPage} />}
     </>
+  );
+}
+
+/**
+ * 법인 선택: 상위 max 개는 탭, 나머지는 '다른 법인' 선택칸
+ * items: [{ id, name, badge, warn, inactive, title }]
+ */
+export function CorpTabs({ items, value, onChange, allLabel = '전체', allBadge, allWarn, max = 7 }) {
+  const v = String(value || '');
+  const head = items.slice(0, max);
+  const rest = items.slice(max);
+  // 선택된 법인이 뒤쪽이면 탭에 함께 보여줌
+  const pickedRest = rest.find((c) => String(c.id) === v);
+  const tabs = pickedRest ? [...head, pickedRest] : head;
+  return (
+    <div className="corp-tabs compact" role="tablist" aria-label="법인 선택">
+      <button type="button" role="tab" aria-selected={!v} className={`corp-tab ${!v ? 'on' : ''}`} onClick={() => onChange('')}>
+        {allLabel} {allBadge !== undefined && allBadge !== null && <span className={`cnt ${allWarn ? 'cnt-warn' : ''}`}>{allBadge}</span>}
+      </button>
+      {tabs.map((c) => (
+        <button key={c.id} type="button" role="tab" aria-selected={String(c.id) === v} title={c.title}
+          className={`corp-tab ${String(c.id) === v ? 'on' : ''} ${c.inactive ? 'inactive' : ''}`} onClick={() => onChange(c.id)}>
+          {c.name}{c.badge !== undefined && c.badge !== null && <span className={`cnt ${c.warn ? 'cnt-warn' : ''}`}>{c.badge}</span>}
+        </button>
+      ))}
+      {rest.length > (pickedRest ? 1 : 0) && (
+        <select className="corp-more" value={pickedRest ? v : ''} onChange={(e) => e.target.value && onChange(e.target.value)} aria-label="다른 법인 선택">
+          <option value="">다른 법인 {rest.length - (pickedRest ? 1 : 0)}곳 ▾</option>
+          {rest.filter((c) => c !== pickedRest).map((c) => (
+            <option key={c.id} value={c.id}>{c.name}{c.badge !== undefined && c.badge !== null ? ` · ${c.badge}` : ''}</option>
+          ))}
+        </select>
+      )}
+    </div>
   );
 }
 

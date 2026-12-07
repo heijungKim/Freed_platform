@@ -48,8 +48,8 @@ const ready = initDb().then((fresh) => {
 });
 
 /** 데모 데이터를 처음 상태로 되돌린다 */
-export function resetDemo() {
-  resetStorage();
+export async function resetDemo() {
+  await resetStorage();
   cookieJar.clear();
   window.location.reload();
 }

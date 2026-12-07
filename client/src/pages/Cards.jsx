@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { useList, useOptions } from '../hooks.js';
-import { Badge, DataTable, FilterBar, FormModal, Modal, PageHeader, Pagination, StatCard, useConfirm, useToast } from '../components/ui.jsx';
+import { Badge, CorpTabs, DataTable, FilterBar, FormModal, Modal, PageHeader, Pagination, StatCard, useConfirm, useToast } from '../components/ui.jsx';
 import { fmtCard, LABELS, num, won } from '../format.js';
 import { Coverage } from './Issuers.jsx';
 
@@ -111,24 +111,14 @@ export default function Cards() {
           </button>
         ))}
       </div>
-      <div className="corp-tabs" role="tablist" aria-label="법인별 보기">
-        <button type="button" role="tab" aria-selected={!corpId} className={`corp-tab ${!corpId ? 'on' : ''}`} onClick={() => selectCorp('')}>
-          전체 법인 <span className="cnt">{num(totalCards)}</span>
-        </button>
-        {corps.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            role="tab"
-            aria-selected={String(corpId) === String(c.id)}
-            className={`corp-tab ${String(corpId) === String(c.id) ? 'on' : ''} ${c.status !== 'ACTIVE' ? 'inactive' : ''}`}
-            onClick={() => selectCorp(c.id)}
-            title={c.status !== 'ACTIVE' ? '비활성 법인' : undefined}
-          >
-            {c.name} <span className="cnt">{num(c.card_count)}</span>
-          </button>
-        ))}
-      </div>
+      <CorpTabs
+        value={corpId}
+        onChange={selectCorp}
+        allLabel="전체 법인"
+        allBadge={num(totalCards)}
+        items={[...corps].sort((a, b) => b.card_count - a.card_count)
+          .map((c) => ({ id: c.id, name: c.name, badge: num(c.card_count), inactive: c.status !== 'ACTIVE', title: c.status !== 'ACTIVE' ? '비활성 법인' : undefined }))}
+      />
       <FilterBar onSubmit={list.search} onReset={list.reset}>
         <input placeholder="카드번호 / 사용자명" value={list.filters.q} onChange={(e) => list.setFilter('q', e.target.value)} />
         <select value={list.filters.corporation_id} onChange={(e) => selectCorp(e.target.value)}>

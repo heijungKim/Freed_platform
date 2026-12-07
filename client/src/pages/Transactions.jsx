@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { useList, useOptions } from '../hooks.js';
-import { Badge, DataTable, FormModal, Modal, PageHeader, Pagination, StatCard, useConfirm, useToast } from '../components/ui.jsx';
+import { Badge, CorpTabs, DataTable, FormModal, Modal, PageHeader, Pagination, StatCard, useConfirm, useToast } from '../components/ui.jsx';
 import { daysAgo, fmtCard, num, today, won } from '../format.js';
 
 /** 이번 달 1일 */
@@ -94,18 +94,13 @@ export default function Transactions() {
         />
       ) : (
       <>
-      <div className="corp-tabs compact" role="tablist" aria-label="법인 선택">
-        <button type="button" role="tab" aria-selected={!corpId} className={`corp-tab ${!corpId ? 'on' : ''}`} onClick={() => selectCorp('')}>
-          전체 <span className="cnt">{won(byCorp?.summary?.total_amount)}</span>
-        </button>
-        {tabs.map((c) => (
-          <button key={c.corporation_id} type="button" role="tab" aria-selected={String(c.corporation_id) === corpId}
-            className={`corp-tab ${String(c.corporation_id) === corpId ? 'on' : ''} ${c.status !== 'ACTIVE' ? 'inactive' : ''}`}
-            onClick={() => selectCorp(c.corporation_id)} title={`${num(c.tx_count)}건 · ${won(c.total_amount)}`}>
-            {c.corporation_name} <span className="cnt">{c.total_amount ? won(c.total_amount) : '0'}</span>
-          </button>
-        ))}
-      </div>
+      <CorpTabs
+        value={corpId}
+        onChange={selectCorp}
+        allBadge={won(byCorp?.summary?.total_amount)}
+        items={tabs.map((c) => ({ id: c.corporation_id, name: c.corporation_name, inactive: c.status !== 'ACTIVE',
+          badge: c.total_amount ? won(c.total_amount) : '0', title: `${num(c.tx_count)}건 · ${won(c.total_amount)}` }))}
+      />
 
       {error && <div className="alert">{error}</div>}
 
@@ -258,18 +253,14 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
 
   return (
     <>
-      <div className="corp-tabs compact" role="tablist" aria-label="법인 선택">
-        <button type="button" role="tab" aria-selected={!corpId} className={`corp-tab ${!corpId ? 'on' : ''}`} onClick={() => selectCorp('')}>
-          전체 <span className="cnt">{num(s.count)}</span>
-        </button>
-        {corpRows.map((c) => (
-          <button key={c.corporation_id} type="button" role="tab" aria-selected={String(c.corporation_id) === corpId}
-            className={`corp-tab ${String(c.corporation_id) === corpId ? 'on' : ''} ${c.status !== 'ACTIVE' ? 'inactive' : ''}`}
-            onClick={() => selectCorp(c.corporation_id)} title={`승인 ${num(c.count)}건 ${won(c.amount)} · 취소 ${num(c.cancel_count)}건 ${won(c.cancel_amount)}`}>
-            {c.corporation_name} <span className={`cnt ${c.failed ? 'cnt-warn' : ''}`}>{num(c.count)}</span>
-          </button>
-        ))}
-      </div>
+      <CorpTabs
+        value={corpId}
+        onChange={selectCorp}
+        allBadge={num(s.count)}
+        items={[...corpRows].sort((a, b) => b.count - a.count).map((c) => ({ id: c.corporation_id, name: c.corporation_name,
+          inactive: c.status !== 'ACTIVE', badge: num(c.count), warn: Boolean(c.failed),
+          title: `승인 ${num(c.count)}건 ${won(c.amount)} · 취소 ${num(c.cancel_count)}건 ${won(c.cancel_amount)}` }))}
+      />
 
       <div className="card tx-day board">
         {/* 날짜 · 요약 · 실시간 (한 줄) */}

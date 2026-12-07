@@ -592,3 +592,7 @@ select.col-filter.on { color: var(--primary); }
 .merchant-items-head .btn { margin-left: auto; }
 .merchant-items .table-wrap { max-height: 260px; overflow: auto; background: var(--surface); }
 .merchant-items .table td { padding: 8px 14px; }
+.corp-more { height: 30px; font-size: 13px; border-radius: 999px; padding: 0 12px; background: var(--surface); color: var(--muted); max-width: 220px; }
+.corp-settle-foot { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--border); font-size: 13px; background: var(--surface-2); }
+.corp-settle-foot .spacer { flex: 1; }
+.total-row.card-total { grid-template-columns: 1fr auto auto auto; }

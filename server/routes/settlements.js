@@ -195,6 +195,61 @@ router.get('/merchants', wrap((req, res) => {
     summary: { ...sum, net_amount: sum.approve_amount - sum.cancel_amount }, rows });
 }));
 
+/**
+ * 카드별 정산 (법인에 할당된 카드마다)
+ *  승인/취소/정산 대상, 충전 완료, 충전 필요(충전 실패·대기 금액), 현재 잔액·한도
+ *  카드에 배정하지 못한 실패 건은 '미배정' 행
+ */
+router.get('/cards', wrap((req, res) => {
+  const date = dateParam(req.query.date, '거래일');
+  if (!date) throw bad('거래일을 입력해 주세요.');
+  const corpId = Number(req.query.corporation_id);
+  const corp = db.prepare('SELECT id, name FROM corporations WHERE id = ?').get(corpId);
+  if (!corp) throw notFound('법인');
+  const ap = db.prepare(`SELECT cr.card_id, COUNT(*) AS approve_count, SUM(cr.amount) AS approve_amount,
+      SUM(CASE WHEN cr.status IN ('FAILED','REQUESTED') THEN cr.amount ELSE 0 END) AS need_amount,
+      COUNT(CASE WHEN cr.status IN ('FAILED','REQUESTED') THEN 1 END) AS need_count
+    FROM charge_requests cr JOIN tx_records r ON r.id = cr.record_id
+    WHERE r.record_date = ? AND cr.corporation_id = ? AND ${LIVE_CR.replace(/c\./g, 'cr.')}
+    GROUP BY cr.card_id`).all(date, corpId);
+  const cn = db.prepare(`SELECT cr.card_id, COUNT(*) AS cancel_count, SUM(cr.amount) AS cancel_amount
+    FROM charge_requests cr WHERE cr.cancel_kind = 'APPROVAL_CANCEL' AND substr(cr.cancelled_at, 1, 10) = ? AND cr.corporation_id = ?
+    GROUP BY cr.card_id`).all(date, corpId);
+  const cards = db.prepare(`SELECT k.id, k.card_no, k.holder_name, k.balance, k.limit_amount, k.status, i.name AS issuer_name
+    FROM cards k LEFT JOIN issuers i ON i.id = k.issuer_id WHERE k.corporation_id = ? ORDER BY k.status = 'ACTIVE' DESC, k.id`).all(corpId);
+  const byCard = new Map();
+  const blank = (c) => ({ approve_count: 0, approve_amount: 0, cancel_count: 0, cancel_amount: 0, need_count: 0, need_amount: 0, ...c });
+  for (const c of cards) byCard.set(c.id, blank({ ...c, card_id: c.id }));
+  for (const a of ap) {
+    const key = a.card_id ?? 'none';
+    if (!byCard.has(key)) byCard.set(key, blank({ id: 'none', card_id: null, card_no: null, holder_name: '미배정 (충전할 카드 없음)', balance: null, limit_amount: null, status: null }));
+    Object.assign(byCard.get(key), { approve_count: a.approve_count, approve_amount: a.approve_amount, need_count: a.need_count, need_amount: a.need_amount });
+  }
+  for (const c of cn) {
+    const key = c.card_id ?? 'none';
+    if (byCard.has(key)) Object.assign(byCard.get(key), { cancel_count: c.cancel_count, cancel_amount: c.cancel_amount });
+  }
+  const rows = [...byCard.values()].map((r) => {
+    const net = r.approve_amount - r.cancel_amount;
+    const charged = r.approve_amount - r.need_amount - r.cancel_amount; // 그날 실제 충전된 순액
+    return {
+      ...r, net_amount: net, charged_amount: charged,
+      room: r.limit_amount > 0 ? Math.max(0, r.limit_amount - r.balance) : null,
+    };
+  });
+  const sum = rows.reduce((s2, r) => ({
+    approve_amount: s2.approve_amount + r.approve_amount, approve_count: s2.approve_count + r.approve_count,
+    cancel_amount: s2.cancel_amount + r.cancel_amount, cancel_count: s2.cancel_count + r.cancel_count,
+    need_amount: s2.need_amount + r.need_amount, need_count: s2.need_count + r.need_count,
+    charged_amount: s2.charged_amount + r.charged_amount, balance: s2.balance + (r.balance || 0),
+  }), { approve_amount: 0, approve_count: 0, cancel_amount: 0, cancel_count: 0, need_amount: 0, need_count: 0, charged_amount: 0, balance: 0 });
+  res.json({
+    date, corporation_id: corpId, corporation_name: corp.name,
+    summary: { ...sum, net_amount: sum.approve_amount - sum.cancel_amount, cards: cards.length, active_cards: cards.filter((c) => c.status === 'ACTIVE').length },
+    rows,
+  });
+}));
+
 /** 거래일별 정산 현황 */
 router.get('/daily', wrap((req, res) => {
   const { from, to } = range(req.query);

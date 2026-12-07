@@ -92,7 +92,7 @@ export function seedDemo() {
       const id = Number(db.prepare(`
         INSERT INTO cards (card_no, corporation_id, issuer_id, holder_name, balance, limit_amount, status, issued_at, expires_at)
         VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`).run(
-        generateCardNo(issuer.bin), corpIds[corpIdx], issuer.id, names[i % names.length], i < 5 ? 0 : choice([0, 2_000_000, 5_000_000]), // 법인별 첫 카드는 한도 없음
+        generateCardNo(issuer.bin), corpIds[corpIdx], issuer.id, names[i % names.length], i < 5 ? 0 : choice([0, 0, 30_000_000, 50_000_000]), // 법인별 첫 카드는 한도 없음, 나머지는 한도 없음/큰 한도
         status, fmtDate(issued), fmtDate(exp),
       ).lastInsertRowid);
       cards.push({ id, corp: corpIds[corpIdx], balance: 0 });
@@ -159,6 +159,37 @@ export function seedDemo() {
       });
     }
 
+    // 추가 법인 25곳 (가상, 소규모): 정산·거래내역 페이지 나눔 데모
+    const pre = ['가온', '나래', '다온', '라온', '마루', '새봄', '아라', '자람', '하늘', '한별', '두리', '미르', '보람',
+      '소담', '예솔', '온누리', '조은', '푸른', '해솔', '늘봄', '빛나', '여울', '초록', '이음', '가람'];
+    const suf = ['물산', '상사', '테크', '유통', '푸드', '로지스', '네트웍스', '에너지', '바이오', '디자인'];
+    pre.forEach((p1, idx) => {
+      const name = `(주)${p1}${suf[idx % suf.length]}`;
+      const cid = Number(db.prepare(`INSERT INTO corporations (name, biz_no, ceo_name, phone, email, address, contract_date, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE')`).run(
+        name, `${500 + idx}-8${idx % 10}-${String(70000 + idx).padStart(5, '0')}`, `대표${idx + 1}`, `02-600-${2000 + idx}`,
+        `corp${idx + 7}@example.com`, choice(['서울 강남구', '서울 송파구', '경기 성남시', '인천 연수구', '부산 해운대구']) + ` ${rand(1, 300)}`,
+        `2026-${pad(rand(1, 11))}-${pad(rand(1, 28))}`,
+      ).lastInsertRowid);
+      const issuer = issuerRows[idx % issuerRows.length];
+      const nCards = rand(2, 4);
+      for (let j = 0; j < nCards; j++) {
+        const issued = new Date(now); issued.setDate(issued.getDate() - rand(40, 200));
+        const exp = new Date(issued); exp.setFullYear(exp.getFullYear() + 5);
+        db.prepare(`INSERT INTO cards (card_no, corporation_id, issuer_id, holder_name, balance, limit_amount, status, issued_at, expires_at)
+          VALUES (?, ?, ?, ?, 0, ?, 'ACTIVE', ?, ?)`).run(generateCardNo(issuer.bin), cid, issuer.id, choice(names),
+          j === 0 ? 0 : choice([0, 20_000_000]), fmtDate(issued), fmtDate(exp));
+      }
+      const pgOf = pgRows[idx % pgRows.length];
+      for (let day = 59; day >= 0; day--) {
+        const recent14 = day < 14;
+        if (rand(1, 100) > (recent14 ? 75 : 35)) continue;
+        const d = new Date(now); d.setDate(d.getDate() - day);
+        const count = recent14 ? rand(2, 9) : rand(1, 6);
+        recIns.run(fmtDate(d), cid, pgOf.id, count, count * rand(9, 40) * 1000, null, `${fmtDate(d)} 18:00:00`);
+      }
+    });
+
     // 최근 30일 거래내역은 카드에 배분 (건별 상세·가맹점 데모). 한도 부족 등으로 실패하면 미배분으로 둠
     const recent = fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29));
     for (const r of db.prepare('SELECT * FROM tx_records WHERE record_date >= ? ORDER BY record_date, id').all(recent)) {
@@ -191,6 +222,18 @@ export function seedDemo() {
       const at = new Date(Math.min(now.getTime() - 60_000, t.getTime() + rand(10, 1200) * 60_000));
       if (at <= t) continue;
       cancelApproval(cr.id, { reason: choice(['고객 요청 취소', '결제 오류 취소', '중복 결제 취소', '상품 반품']), cancelled_at: fmtDateTime(at) });
+    }
+
+    // 충전 실패 데모: 최근 3일 일부 충전 요청을 '실패'로 (충전 필요금액·재시도 데모)
+    const since3 = fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2));
+    const failTargets = db.prepare(`SELECT cr.id, cr.transaction_id, cr.card_id, cr.amount FROM charge_requests cr
+      WHERE cr.status = 'COMPLETED' AND cr.tx_at >= ? AND cr.corporation_id IN (${[corpIds[0], corpIds[2]].join(',')})`).all(`${since3} 00:00:00`);
+    for (const f of failTargets) {
+      if (rand(1, 100) > 6) continue;
+      db.prepare('UPDATE cards SET balance = balance - ? WHERE id = ?').run(f.amount, f.card_id);
+      db.prepare("UPDATE transactions SET status = 'CANCELLED' WHERE id = ?").run(f.transaction_id);
+      db.prepare(`UPDATE charge_requests SET status = 'FAILED', transaction_id = NULL,
+        fail_reason = ? WHERE id = ?`).run(choice(['선불사업자 응답 지연 (재시도 필요)', '선불사업자 점검 시간', '충전 승인 거절 (일시 오류)']), f.id);
     }
 
     // 정산 데모: 그저께까지는 D+1 오전에 전액 정산, 어제 거래는 일부 법인만 정산 (나머지 미정산)
