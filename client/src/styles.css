@@ -579,3 +579,4 @@ select.col-filter.on { color: var(--primary); }
 }
 .stack > .badge { align-self: flex-start; }
 .sum-block.cancel.zero b { color: var(--muted); }
+.sum-block.net.neg b { color: var(--red); }

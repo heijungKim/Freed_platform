@@ -297,7 +297,7 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
           <button type="button" role="tab" aria-selected={kind === 'cancelled'} className={`sum-block tab cancel ${k.cancel_amount ? '' : 'zero'} ${kind === 'cancelled' ? 'on' : ''}`} onClick={() => setKind('cancelled')}>
             <label>취소</label><b>{k.cancel_amount ? `−${won(k.cancel_amount)}` : '0원'}</b><small>{num(k.cancel_count)}건</small>
           </button>
-          <div className="sum-block net"><label>순액</label><b>{won(net)}</b><small>승인 − 취소</small></div>
+          <div className={`sum-block net ${net < 0 ? 'neg' : ''}`}><label>순액</label><b>{net < 0 ? '−' : ''}{won(Math.abs(net))}</b><small>승인 − 취소</small></div>
           <div className="sum-block"><label>마지막 거래</label><b>{k.last_at ? k.last_at.slice(11, 16) : '-'}</b><small>{isToday ? '오늘' : date}</small></div>
         </div>
 

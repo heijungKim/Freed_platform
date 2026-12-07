@@ -152,7 +152,7 @@ export default function Settlements() {
         <div className="sum-blocks">
           <div className="sum-block"><label>승인</label><b>{won(d.approve_amount)}</b><small>{num(d.approve_count)}건</small></div>
           <div className={`sum-block cancel ${d.cancel_amount ? '' : 'zero'}`}><label>취소</label><b>{d.cancel_amount ? `−${won(d.cancel_amount)}` : '0원'}</b><small>{num(d.cancel_count)}건</small></div>
-          <div className="sum-block net"><label>정산 대상</label><b>{won(d.tx_amount)}</b><small>승인 − 취소</small></div>
+          <div className={`sum-block net ${d.tx_amount < 0 ? 'neg' : ''}`}><label>정산 대상</label><b>{d.tx_amount < 0 ? '−' : ''}{won(Math.abs(d.tx_amount || 0))}</b><small>{d.tx_amount < 0 ? '다음 정산에서 차감' : '승인 − 취소'}</small></div>
           <div className="sum-block ok"><label>정산 완료</label><b>{won(d.paid_amount)}</b><small>{num(d.paid_corporations)}곳</small></div>
           <div className={`sum-block ${d.unpaid_amount ? 'warn' : ''}`}><label>미정산</label><b>{won(d.unpaid_amount)}</b>
             <small>{d.unpaid_amount ? `${num(d.unpaid_corporations)}곳 남음` : d.corporations ? '모두 정산됨' : '거래 없음'}</small></div>
