@@ -92,7 +92,7 @@ export function seedDemo() {
       const id = Number(db.prepare(`
         INSERT INTO cards (card_no, corporation_id, issuer_id, holder_name, balance, limit_amount, status, issued_at, expires_at)
         VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`).run(
-        generateCardNo(issuer.bin), corpIds[corpIdx], issuer.id, names[i % names.length], choice([0, 2_000_000, 5_000_000]),
+        generateCardNo(issuer.bin), corpIds[corpIdx], issuer.id, names[i % names.length], i < 5 ? 0 : choice([0, 2_000_000, 5_000_000]), // 법인별 첫 카드는 한도 없음
         status, fmtDate(issued), fmtDate(exp),
       ).lastInsertRowid);
       cards.push({ id, corp: corpIds[corpIdx], balance: 0 });
@@ -150,10 +150,11 @@ export function seedDemo() {
     for (let day = 89; day >= 0; day--) {
       const d = new Date(now);
       d.setDate(d.getDate() - day);
+      const busy = day < 7; // 최근 7일은 거래가 많음 (일별 화면 페이지 나눔 데모)
       corpIds.slice(0, 5).forEach((corpId, ci) => {
-        if (rand(1, 100) > 45) return;
-        const count = Math.max(1, Math.round(rand(3, 40) * scale[ci]));
-        const amount = count * rand(8, 60) * 1000;
+        if (!busy && rand(1, 100) > 45) return;
+        const count = busy ? Math.round(rand(25, 70) * scale[ci]) : Math.max(1, Math.round(rand(3, 40) * scale[ci]));
+        const amount = count * (busy ? rand(12, 35) : rand(8, 60)) * 1000;
         recIns.run(fmtDate(d), corpId, choice(corpPgs[ci]).id, count, amount, null, `${fmtDate(d)} 18:00:00`);
       });
     }

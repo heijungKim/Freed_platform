@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
-import { Badge, DataTable, FormModal, PageHeader, useConfirm, useToast } from '../components/ui.jsx';
-import { LABELS, num, today, toDateStr, won } from '../format.js';
+import { Badge, DataTable, FormModal, Modal, PageHeader, useConfirm, useToast } from '../components/ui.jsx';
+import { fmtCard, LABELS, num, today, toDateStr, won } from '../format.js';
 
 const STATUS_OPTS = Object.entries(LABELS.settle).filter(([k]) => k !== 'NONE').map(([value, label]) => ({ value, label }));
 const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
@@ -41,6 +41,7 @@ export default function Settlements() {
   const [detail, setDetail] = useState(null);
   const [corpTabs, setCorpTabs] = useState([]);
   const [settling, setSettling] = useState(null);
+  const [merchantOf, setMerchantOf] = useState(null); // { date, corporation_id, corporation_name }
   const [version, setVersion] = useState(0);
   const [error, setError] = useState('');
   const confirm = useConfirm();
@@ -162,6 +163,8 @@ export default function Settlements() {
           rows={day?.rows || []}
           loading={!day}
           empty={selected ? `${selected.corporation_name}의 이 날 거래가 없습니다.` : '이 날 거래가 없습니다.'}
+          onRowClick={(r) => setMerchantOf({ date: r.tx_date, corporation_id: r.corporation_id, corporation_name: r.corporation_name })}
+          rowTitle="클릭하여 가맹점별 정산 상세 보기"
           columns={[
             { key: 'corporation_name', label: '법인', filter: true, render: (r) => <strong>{r.corporation_name}</strong> },
             ...moneyCols,
@@ -201,8 +204,8 @@ export default function Settlements() {
           <DataTable
             loading={!daily}
             rows={daily?.rows || []}
-            onRowClick={(r) => { setDate(r.tx_date); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
-            rowTitle="클릭하면 위에서 그날 법인별 정산을 봅니다"
+            onRowClick={(r) => setMerchantOf({ date: r.tx_date, corporation_id: corpId || null, corporation_name: selected?.corporation_name || null })}
+            rowTitle="클릭하여 그날 가맹점별 정산 상세 보기"
             empty="기간 내 거래가 없습니다."
             columns={[
               { key: 'tx_date', label: '거래일', filter: true, render: (r) => <strong className="link-text">{short(r.tx_date)}</strong> },
@@ -215,6 +218,8 @@ export default function Settlements() {
           <DataTable
             loading={!detail}
             rows={detail?.rows || []}
+            onRowClick={(r) => setMerchantOf({ date: r.tx_date, corporation_id: r.corporation_id, corporation_name: r.corporation_name })}
+            rowTitle="클릭하여 가맹점별 정산 상세 보기"
             empty="기간 내 정산 대상이 없습니다."
             columns={[
               { key: 'tx_date', label: '거래일', filter: true, render: (r) => short(r.tx_date) },
@@ -227,6 +232,13 @@ export default function Settlements() {
         )}
       </section>
 
+      {merchantOf && (
+        <MerchantModal
+          target={merchantOf}
+          onClose={() => setMerchantOf(null)}
+          onGoDate={(dt) => { setMerchantOf(null); setDate(dt); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+        />
+      )}
       {settling && (
         <FormModal
           title={`${settling.settlement_id ? '정산 수정' : '정산 처리'} · ${settling.tx_date} ${settling.corporation_name}`}
@@ -255,5 +267,94 @@ export default function Settlements() {
         />
       )}
     </>
+  );
+}
+
+/* ---------- 가맹점별 정산 상세 ---------- */
+function MerchantModal({ target, onClose, onGoDate }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [picked, setPicked] = useState(null);
+  useEffect(() => {
+    api.get('/settlements/merchants', { date: target.date, corporation_id: target.corporation_id || undefined })
+      .then((d) => { setData(d); setPicked(null); }).catch((e) => setError(e.message));
+  }, [target.date, target.corporation_id]);
+  const s = data?.summary || {};
+  const rows = data?.rows || [];
+  const sel = rows.find((r) => r.merchant_name === picked);
+  const many = !target.corporation_id;
+
+  return (
+    <Modal
+      title={`가맹점별 정산 · ${short(target.date)} · ${target.corporation_name || '전체 법인'}`}
+      width={940}
+      onClose={onClose}
+      footer={(
+        <>
+          <div className="foot-left"><button className="btn" onClick={() => onGoDate(target.date)}>이 날 법인별 정산 보기</button></div>
+          <button className="btn btn-primary" onClick={onClose}>닫기</button>
+        </>
+      )}
+    >
+      {error && <div className="alert">{error}</div>}
+      <div className="modal-board">
+        <div className="sum-blocks">
+          <div className="sum-block"><label>승인</label><b>{won(s.approve_amount)}</b><small>{num(s.approve_count)}건</small></div>
+          <div className={`sum-block cancel ${s.cancel_amount ? '' : 'zero'}`}><label>취소</label><b>{s.cancel_amount ? `−${won(s.cancel_amount)}` : '0원'}</b><small>{num(s.cancel_count)}건</small></div>
+          <div className={`sum-block net ${s.net_amount < 0 ? 'neg' : ''}`}><label>정산 대상</label><b>{s.net_amount < 0 ? '−' : ''}{won(Math.abs(s.net_amount || 0))}</b><small>정산일 {data ? short(data.settle_date) : ''}</small></div>
+          <div className="sum-block"><label>가맹점</label><b>{num(data?.merchants)}곳</b><small>{many ? '전체 법인' : target.corporation_name}</small></div>
+        </div>
+        <div className="merchant-table">
+          <DataTable
+            loading={!data}
+            rows={rows.map((r) => (r.merchant_name === picked ? { ...r, _focus: true } : r))}
+            onRowClick={(r) => setPicked((p) => (p === r.merchant_name ? null : r.merchant_name))}
+            rowTitle="클릭하여 이 가맹점의 거래 보기"
+            empty="이 날 거래가 없습니다."
+            columns={[
+              { key: 'merchant_name', label: '가맹점', filter: true, render: (r) => (
+                <div className="tx-merchant">
+                  <strong className={r.plain ? 'muted' : ''}>{r.merchant_name}</strong>
+                  {many && <small>{r.corporations.join(', ')}</small>}
+                </div>
+              ) },
+              { key: 'approve_amount', label: '승인', align: 'right', filter: true, render: (r) => <span><Amt v={r.approve_amount} /><Cnt v={r.approve_count} /></span> },
+              { key: 'cancel_amount', label: '취소', align: 'right', filter: true, render: (r) => <span><Amt v={r.cancel_amount} minus /><Cnt v={r.cancel_count} /></span> },
+              { key: 'net_amount', label: '정산 대상', align: 'right', filter: true,
+                render: (r) => <span className={`num b ${r.net_amount < 0 ? 'cancel-text' : ''}`}>{r.net_amount < 0 ? '−' : ''}{won(Math.abs(r.net_amount))}</span> },
+              { key: 'share', label: '비중', align: 'right', width: 90,
+                render: (r) => <small className="muted">{s.net_amount > 0 && r.net_amount > 0 ? `${((r.net_amount / s.net_amount) * 100).toFixed(1)}%` : '-'}</small> },
+            ]}
+          />
+        </div>
+        {sel && (
+          <div className="merchant-items">
+            <div className="merchant-items-head">
+              <strong>{sel.merchant_name}</strong>
+              <span className="muted">승인 {num(sel.approve_count)}건 · 취소 {num(sel.cancel_count)}건</span>
+              <button className="btn btn-sm" onClick={() => setPicked(null)}>닫기</button>
+            </div>
+            {sel.plain ? (
+              <p className="muted" style={{ padding: '10px 14px', margin: 0, fontSize: 13 }}>카드에 배분되지 않은 합계 입력이라 건별 거래 정보가 없습니다.</p>
+            ) : (
+              <DataTable
+                rows={sel.items.map((it) => ({ ...it, id: `${it.kind}-${it.id}` }))}
+                columns={[
+                  { key: 'kind', label: '구분', width: 80, render: (it) => (it.kind === 'CANCEL'
+                    ? <span className="badge badge-red" title={it.cancel_reason || ''}>취소</span> : <span className="badge badge-green">승인</span>) },
+                  { key: 'at', label: '시각', render: (it) => (
+                    <div className="stack"><span className="tx-time">{String(it.at).slice(0, 16)}</span>
+                      {it.kind === 'CANCEL' && <small className="muted">원거래 {String(it.orig_at).slice(5, 16)}</small>}</div>
+                  ) },
+                  { key: 'amount', label: '금액', align: 'right', render: (it) => <span className={`num b ${it.kind === 'CANCEL' ? 'cancel-text' : ''}`}>{it.kind === 'CANCEL' ? '−' : ''}{won(it.amount)}</span> },
+                  ...(many ? [{ key: 'corporation_name', label: '법인' }] : []),
+                  { key: 'card_no', label: '카드', render: (it) => (it.card_no ? <span className="mono">{fmtCard(it.card_no)}</span> : '-') },
+                ]}
+              />
+            )}
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }

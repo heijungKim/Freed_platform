@@ -513,6 +513,17 @@ test('통보 수신 → 충전 요청 (실시간 흐름)', async () => {
   assert.equal(st2.cancel_count, 1);
   assert.equal(st2.cancel_amount, 8900);
   assert.equal(st2.tx_amount, 201100);
+  // 가맹점별 정산 상세: 합계 = 정산 대상
+  const m2 = (await call('GET', `/settlements/merchants?date=2031-06-02&corporation_id=${corp.id}`)).body;
+  assert.equal(m2.summary.net_amount, st2.tx_amount);
+  assert.equal(m2.summary.cancel_amount, 8900);
+  const hansot = m2.rows.find((r) => r.merchant_name === '한솥도시락 마포점');
+  assert.equal(hansot.cancel_count, 1);
+  assert.equal(hansot.net_amount, hansot.approve_amount - 8900); // 같은 날 무작위 가맹점 승인이 겹칠 수 있음
+  const m1 = (await call('GET', `/settlements/merchants?date=2031-06-01&corporation_id=${corp.id}`)).body;
+  assert.equal(m1.summary.approve_amount, 36400);
+  assert.equal(m1.rows.length, 3);
+  assert.ok(m1.rows.every((r) => r.items.length === 1));
   // 승인 없이 취소만 있는 날 → 차감 이월
   const cxOnly = await send(key, { notification_id: 'C-003', transactions: [{ type: 'CANCEL', original_approval_no: 'A3', cancelled_at: '2031-06-05 09:00:00' }] });
   assert.equal(cxOnly.body.cancelled, 1);

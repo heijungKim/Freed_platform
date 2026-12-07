@@ -580,3 +580,15 @@ select.col-filter.on { color: var(--primary); }
 .stack > .badge { align-self: flex-start; }
 .sum-block.cancel.zero b { color: var(--muted); }
 .sum-block.net.neg b { color: var(--red); }
+
+/* ---------- 가맹점별 정산 팝업 ---------- */
+.modal-board { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.modal-board .sum-blocks { border-bottom: 1px solid var(--border); }
+.merchant-table .table-wrap { max-height: 340px; overflow: auto; }
+.merchant-table .table thead { position: sticky; top: 0; z-index: 1; }
+.merchant-table .table td { padding: 9px 14px; }
+.merchant-items { border-top: 2px solid var(--primary); background: var(--surface-2); }
+.merchant-items-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
+.merchant-items-head .btn { margin-left: auto; }
+.merchant-items .table-wrap { max-height: 260px; overflow: auto; background: var(--surface); }
+.merchant-items .table td { padding: 8px 14px; }

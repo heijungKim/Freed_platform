@@ -138,6 +138,63 @@ router.get('/summary', wrap((req, res) => {
   res.json({ tx_date: txDate, settle_date: addDays(txDate, 1), ...summarize(rows), rows });
 }));
 
+/**
+ * 가맹점별 정산 상세 (date: 거래일, corporation_id 선택)
+ *  승인: 그날 거래 (충전 요청 기준, 관리 정리로 취소된 것 제외) / 취소: 그날 취소된 것
+ *  배분 안 된 입력(건별 정보 없음)은 '가맹점 정보 없음(합계 입력)'으로 묶음
+ */
+router.get('/merchants', wrap((req, res) => {
+  const date = dateParam(req.query.date, '거래일');
+  if (!date) throw bad('거래일을 입력해 주세요.');
+  const corpId = req.query.corporation_id || null;
+  const cc = corpId ? 'AND cr.corporation_id = ?' : '';
+  const args = corpId ? [date, corpId] : [date];
+  const items = [
+    ...db.prepare(`SELECT cr.id, 'APPROVAL' AS kind, cr.merchant_name, cr.amount, COALESCE(cr.tx_at, cr.requested_at) AS at,
+        cr.status, cr.corporation_id, c.name AS corporation_name, k.card_no
+      FROM charge_requests cr JOIN corporations c ON c.id = cr.corporation_id LEFT JOIN cards k ON k.id = cr.card_id
+      JOIN tx_records r ON r.id = cr.record_id
+      WHERE r.record_date = ? AND ${LIVE_CR.replace(/c\./g, 'cr.')} ${cc}`).all(...args),
+    ...db.prepare(`SELECT cr.id, 'CANCEL' AS kind, cr.merchant_name, cr.amount, cr.cancelled_at AS at, cr.status,
+        cr.corporation_id, c.name AS corporation_name, k.card_no, COALESCE(cr.tx_at, cr.requested_at) AS orig_at, cr.cancel_reason
+      FROM charge_requests cr JOIN corporations c ON c.id = cr.corporation_id LEFT JOIN cards k ON k.id = cr.card_id
+      WHERE cr.cancel_kind = 'APPROVAL_CANCEL' AND substr(cr.cancelled_at, 1, 10) = ? ${cc}`).all(...args),
+  ];
+  // 배분 안 된 입력 (건별 정보 없음)
+  const plain = db.prepare(`SELECT r.id, r.tx_count, r.total_amount, r.corporation_id, c.name AS corporation_name
+    FROM tx_records r JOIN corporations c ON c.id = r.corporation_id
+    WHERE r.record_date = ? ${corpId ? 'AND r.corporation_id = ?' : ''}
+      AND NOT EXISTS (SELECT 1 FROM charge_requests x WHERE x.record_id = r.id AND (x.status != 'CANCELLED' OR x.cancel_kind = 'APPROVAL_CANCEL'))`).all(...args);
+
+  const map = new Map();
+  const get = (name) => {
+    const key = name || '(가맹점 미상)';
+    if (!map.has(key)) map.set(key, { id: key, merchant_name: key, approve_count: 0, approve_amount: 0, cancel_count: 0, cancel_amount: 0, corporations: new Set(), items: [] });
+    return map.get(key);
+  };
+  for (const it of items) {
+    const m = get(it.merchant_name);
+    if (it.kind === 'APPROVAL') { m.approve_count += 1; m.approve_amount += it.amount; } else { m.cancel_count += 1; m.cancel_amount += it.amount; }
+    m.corporations.add(it.corporation_name);
+    m.items.push(it);
+  }
+  for (const p of plain) {
+    const m = get('가맹점 정보 없음 (합계 입력)');
+    m.approve_count += p.tx_count; m.approve_amount += p.total_amount; m.corporations.add(p.corporation_name);
+    m.plain = true;
+  }
+  const rows = [...map.values()].map((m) => ({
+    ...m, corporations: [...m.corporations], net_amount: m.approve_amount - m.cancel_amount,
+    items: m.items.sort((a, b) => String(b.at).localeCompare(String(a.at))),
+  })).sort((a, b) => b.net_amount - a.net_amount);
+  const sum = rows.reduce((s2, r) => ({
+    approve_count: s2.approve_count + r.approve_count, approve_amount: s2.approve_amount + r.approve_amount,
+    cancel_count: s2.cancel_count + r.cancel_count, cancel_amount: s2.cancel_amount + r.cancel_amount,
+  }), { approve_count: 0, approve_amount: 0, cancel_count: 0, cancel_amount: 0 });
+  res.json({ date, settle_date: addDays(date, 1), corporation_id: corpId, merchants: rows.length,
+    summary: { ...sum, net_amount: sum.approve_amount - sum.cancel_amount }, rows });
+}));
+
 /** 거래일별 정산 현황 */
 router.get('/daily', wrap((req, res) => {
   const { from, to } = range(req.query);

@@ -197,7 +197,7 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
   const toast = useToast();
   const confirm = useConfirm();
   const isToday = date === today();
-  const list = useList('/charge-requests', { tx_date: date, corporation_id: corpId, kind: 'approved', order: 'tx_at' }, 100);
+  const list = useList('/charge-requests', { tx_date: date, corporation_id: corpId, kind: 'approved', order: 'tx_at' }, 50);
 
   const loadDay = useCallback(() => {
     api.get('/charge-requests/day', { date }).then((d) => { setDay(d); if (maxIdRef.current === null) maxIdRef.current = d.max_id; }).catch(() => {});
