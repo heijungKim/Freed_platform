@@ -527,3 +527,55 @@ select.col-filter.on { color: var(--primary); }
 .kind-tabs button.cancel.on { color: var(--red); border-bottom-color: var(--red); }
 .kind-tabs button.cancel.on span { background: var(--red-soft); color: var(--red); }
 .kind-tabs small { margin-left: auto; font-size: 12px; }
+
+/* ---------- 보드 (거래내역·정산 공통 레이아웃) ---------- */
+.board { overflow: hidden; }
+.board-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.board-title { font-size: 14px; margin-right: 6px; }
+.settle-arrow { font-size: 13px; color: var(--muted); margin: 0 6px 0 10px; }
+.settle-arrow b { color: var(--text); }
+
+/* 요약 블록: 라벨(작게) · 값(크게) · 보조(작게) */
+.sum-blocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); border-bottom: 1px solid var(--border); background: var(--surface); }
+.sum-block { display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border-right: 1px solid var(--border); text-align: left;
+  font: inherit; color: inherit; background: none; border-top: 0; border-bottom: 0; border-left: 0; position: relative; min-width: 0; }
+.sum-block:last-child { border-right: 0; }
+.sum-block label { font-size: 12px; color: var(--muted); font-weight: 500; cursor: inherit; }
+.sum-block b { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sum-block small { font-size: 12px; color: var(--muted); }
+.sum-block.cancel b { color: var(--red); }
+.sum-block.net b { color: var(--primary); }
+.sum-block.ok b { color: var(--green); }
+.sum-block.warn b { color: var(--red); }
+.sum-block.tab { cursor: pointer; transition: background .15s; }
+.sum-block.tab:hover { background: var(--surface-2); }
+.sum-block.tab::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; background: transparent; }
+.sum-block.tab.on { background: var(--primary-soft); }
+.sum-block.tab.on::after { background: var(--primary); }
+.sum-block.tab.cancel.on { background: var(--red-soft); }
+.sum-block.tab.cancel.on::after { background: var(--red); }
+.sum-block.tab.on label { color: var(--text); }
+
+.sum-line { display: flex; gap: 18px; flex-wrap: wrap; padding: 10px 16px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.sum-line b { color: var(--text); font-variant-numeric: tabular-nums; }
+.sum-line .cancel-text b { color: var(--red); }
+.sum-line .net b { color: var(--primary); }
+.sum-line .neg-text b { color: var(--red); }
+
+.num { font-variant-numeric: tabular-nums; }
+.num.b, .b { font-weight: 700; }
+.board .table td { padding: 10px 14px; }
+.board .table th { background: var(--surface); }
+.board .table tbody tr:nth-child(even) td { background: #fbfcfe; }
+.board .table tbody tr:hover td { background: #f3f6fd; }
+.board .table tbody tr.row-focus td { background: var(--primary-soft); }
+.board .total-row, .board .table-hint { background: var(--surface-2); }
+.tx-day .sum-blocks { border-top: 0; }
+@media (max-width: 700px) {
+  .sum-blocks { grid-template-columns: 1fr 1fr; }
+  .sum-block { border-bottom: 1px solid var(--border); }
+  .sum-block b { font-size: 16px; }
+  .settle-arrow { flex-basis: 100%; margin: 4px 0 0; }
+}
+.stack > .badge { align-self: flex-start; }
+.sum-block.cancel.zero b { color: var(--muted); }

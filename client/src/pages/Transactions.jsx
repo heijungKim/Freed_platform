@@ -94,71 +94,55 @@ export default function Transactions() {
         />
       ) : (
       <>
-      <div className="corp-tabs" role="tablist" aria-label="법인 선택">
+      <div className="corp-tabs compact" role="tablist" aria-label="법인 선택">
         <button type="button" role="tab" aria-selected={!corpId} className={`corp-tab ${!corpId ? 'on' : ''}`} onClick={() => selectCorp('')}>
-          전체 법인 <span className="cnt">{won(byCorp?.summary?.total_amount)}</span>
+          전체 <span className="cnt">{won(byCorp?.summary?.total_amount)}</span>
         </button>
         {tabs.map((c) => (
-          <button
-            key={c.corporation_id}
-            type="button"
-            role="tab"
-            aria-selected={String(c.corporation_id) === corpId}
+          <button key={c.corporation_id} type="button" role="tab" aria-selected={String(c.corporation_id) === corpId}
             className={`corp-tab ${String(c.corporation_id) === corpId ? 'on' : ''} ${c.status !== 'ACTIVE' ? 'inactive' : ''}`}
-            onClick={() => selectCorp(c.corporation_id)}
-            title={`${num(c.tx_count)}건 · ${won(c.total_amount)}`}
-          >
+            onClick={() => selectCorp(c.corporation_id)} title={`${num(c.tx_count)}건 · ${won(c.total_amount)}`}>
             {c.corporation_name} <span className="cnt">{c.total_amount ? won(c.total_amount) : '0'}</span>
           </button>
         ))}
       </div>
 
-      <div className="filter-bar">
-        <div className="range-picker">
-          {PRESETS.map((p) => (
-            <button
-              key={p.label}
-              type="button"
-              className={`btn btn-sm ${period.from === p.from() && period.to === today() ? 'btn-primary' : ''}`}
-              onClick={() => setRange((r) => ({ ...r, from: p.from(), to: today() }))}
-            >{p.label}</button>
-          ))}
-          <input type="date" value={period.from} max={period.to} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} />
-          <span>~</span>
-          <input type="date" value={period.to} min={period.from} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} />
-        </div>
-        <select value={period.pg_id} onChange={(e) => setRange((r) => ({ ...r, pg_id: e.target.value }))}>
-          <option value="">전체 PG</option>
-          {pgs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-      </div>
-
-      <div className="stat-grid">
-        <StatCard label={selected ? `${selected.corporation_name} · 거래건수` : '총 거래건수'} value={`${num(s.tx_count)}건`} tone="violet" />
-        <StatCard label="총 금액" value={won(s.total_amount)} tone="blue" />
-        <StatCard label="건당 평균 금액" value={won(s.tx_count ? Math.round(s.total_amount / s.tx_count) : 0)} />
-        {selected ? (
-          <StatCard label="입력 횟수" value={`${num(selected.entries)}회`} sub={selected.last_date ? `최근 거래일 ${selected.last_date}` : '기간 내 입력 없음'} tone="green" />
-        ) : (
-          <StatCard label="입력된 법인" value={`${num(withRecords)} / ${num(rows.length)}`} sub={`입력 ${num(s.entries)}회`} tone="green" />
-        )}
-      </div>
-
       {error && <div className="alert">{error}</div>}
 
-      <div className="card">
-        <div className="card-head">
-          <h2>{selected ? `${selected.corporation_name} · ` : ''}{VIEWS.find(([k]) => k === view)[1]}</h2>
+      <section className="card board">
+        <div className="board-bar">
+          <div className="range-picker">
+            {PRESETS.map((p) => (
+              <button key={p.label} type="button"
+                className={`btn btn-sm ${period.from === p.from() && period.to === today() ? 'btn-primary' : ''}`}
+                onClick={() => setRange((r) => ({ ...r, from: p.from(), to: today() }))}>{p.label}</button>
+            ))}
+            <input type="date" value={period.from} max={period.to} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} />
+            <span>~</span>
+            <input type="date" value={period.to} min={period.from} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} />
+            <select value={period.pg_id} onChange={(e) => setRange((r) => ({ ...r, pg_id: e.target.value }))} aria-label="PG">
+              <option value="">전체 PG</option>
+              {pgs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </div>
           <div className="seg">
             {VIEWS.map(([k, label]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => setView(k)}>{label}</button>)}
           </div>
+        </div>
+        <div className="sum-blocks">
+          <div className="sum-block"><label>{selected ? selected.corporation_name : '전체'} 거래</label><b>{num(s.tx_count)}건</b><small>{period.from} ~ {period.to}</small></div>
+          <div className="sum-block net"><label>총 금액 (순액)</label><b>{won(s.total_amount)}</b><small>승인 − 취소</small></div>
+          <div className="sum-block"><label>건당 평균</label><b>{won(s.tx_count ? Math.round(s.total_amount / s.tx_count) : 0)}</b><small>&nbsp;</small></div>
+          {selected
+            ? <div className="sum-block"><label>입력 횟수</label><b>{num(selected.entries)}회</b><small>{selected.last_date ? `최근 ${selected.last_date}` : '입력 없음'}</small></div>
+            : <div className="sum-block"><label>입력된 법인</label><b>{num(withRecords)} / {num(rows.length)}</b><small>입력 {num(s.entries)}회</small></div>}
         </div>
         {view === 'summary' && (corpId
           ? <DailySummary key={corpId} range={range} version={version} onOpenDate={(d) => setDetailCorp({ ...selected, date: d })} />
           : <CorpSummary rows={rows} summary={byCorp?.summary || {}} loading={!byCorp} onOpen={(r) => selectCorp(r.corporation_id)} />)}
         {view === 'list' && <RecordList key={corpId} range={range} pgs={pgs} corps={corps} version={version} onChanged={refresh} corporationId={corpId} />}
         {view === 'items' && <ItemList key={corpId} range={range} version={version} onChanged={refresh} corpSelected={Boolean(corpId)} pgs={pgs} corps={corps} />}
-      </div>
+      </section>
       </>
       )}
 
@@ -235,6 +219,7 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
       const r = await api.get('/charge-requests/live', { after_id: maxIdRef.current ?? 0 });
       setLastCheck(new Date());
       if (maxIdRef.current === null) { maxIdRef.current = r.max_id; cancelStampRef.current = r.cancel_stamp; return; }
+      if (cancelStampRef.current === null) cancelStampRef.current = r.cancel_stamp; // 첫 확인은 기준값만 기록
       if (r.cancel_stamp !== cancelStampRef.current) {
         // 새 취소건
         cancelStampRef.current = r.cancel_stamp;
@@ -286,7 +271,7 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
         ))}
       </div>
 
-      <div className="card tx-day">
+      <div className="card tx-day board">
         {/* 날짜 · 요약 · 실시간 (한 줄) */}
         <div className="tx-day-bar">
           <div className="tx-date">
@@ -298,26 +283,22 @@ function DayLive({ date, setDate, corpId, selectCorp, corps, pgs, version, onCha
             <button className="icon-btn" onClick={() => setDate(shiftDay(date, 1))} disabled={isToday} aria-label="다음 날">›</button>
             {isToday ? <span className="badge badge-green">오늘</span> : <button className="btn btn-sm" onClick={() => setDate(today())}>오늘</button>}
           </div>
-          <div className="tx-sum">
-            <span>승인 <b>{num(k.count)}</b>건 <b>{won(k.amount)}</b></span>
-            <span className={k.cancel_count ? 'cancel-text' : ''}>취소 <b>{num(k.cancel_count)}</b>건 <b>{k.cancel_amount ? `−${won(k.cancel_amount)}` : '0원'}</b></span>
-            <span className="net">순액 <b>{won(net)}</b></span>
-            {k.failed ? <span className="neg-text">충전 실패 <b>{num(k.failed)}</b></span> : null}
-          </div>
           <button type="button" className={`live-pill ${live ? 'on' : ''}`} onClick={() => setLive((v) => !v)}
             title={lastCheck ? `마지막 확인 ${lastCheck.toLocaleTimeString('ko-KR')} · 눌러서 ${live ? '일시정지' : '다시 시작'}` : ''}>
             <span className="live-dot" aria-hidden />{live ? '실시간' : '일시정지'}
           </button>
         </div>
 
-        <div className="kind-tabs" role="tablist" aria-label="승인/취소">
-          <button type="button" role="tab" aria-selected={kind === 'approved'} className={kind === 'approved' ? 'on' : ''} onClick={() => setKind('approved')}>
-            승인건 <span>{num(k.count)}</span>
+        {/* 요약 블록 = 승인/취소 탭 */}
+        <div className="sum-blocks" role="tablist" aria-label="승인/취소">
+          <button type="button" role="tab" aria-selected={kind === 'approved'} className={`sum-block tab ${kind === 'approved' ? 'on' : ''}`} onClick={() => setKind('approved')}>
+            <label>승인</label><b>{won(k.amount)}</b><small>{num(k.count)}건{k.failed ? ` · 충전 실패 ${num(k.failed)}` : ''}</small>
           </button>
-          <button type="button" role="tab" aria-selected={kind === 'cancelled'} className={`cancel ${kind === 'cancelled' ? 'on' : ''}`} onClick={() => setKind('cancelled')}>
-            취소건 <span>{num(k.cancel_count)}</span>
+          <button type="button" role="tab" aria-selected={kind === 'cancelled'} className={`sum-block tab cancel ${k.cancel_amount ? '' : 'zero'} ${kind === 'cancelled' ? 'on' : ''}`} onClick={() => setKind('cancelled')}>
+            <label>취소</label><b>{k.cancel_amount ? `−${won(k.cancel_amount)}` : '0원'}</b><small>{num(k.cancel_count)}건</small>
           </button>
-          {k.last_at && <small className="muted">마지막 거래 {k.last_at.slice(11, 16)}</small>}
+          <div className="sum-block net"><label>순액</label><b>{won(net)}</b><small>승인 − 취소</small></div>
+          <div className="sum-block"><label>마지막 거래</label><b>{k.last_at ? k.last_at.slice(11, 16) : '-'}</b><small>{isToday ? '오늘' : date}</small></div>
         </div>
 
         <DataTable

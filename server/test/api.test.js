@@ -503,10 +503,29 @@ test('통보 수신 → 충전 요청 (실시간 흐름)', async () => {
   assert.equal(cnList.length, 1);
   assert.equal(cnList[0].cancel_reason, '고객 환불');
   assert.equal(cnList[0].cancelled_at, '2031-06-02 10:00:00');
-  // 입력 합계는 순액 (36,400 - 8,900)
+  // 정산: 취소는 취소일(6/2) 정산에서 차감, 원거래일(6/1) 정산 대상은 승인 전액
+  const st1 = (await call('GET', `/settlements/summary?date=2031-06-01&corporation_id=${corp.id}`)).body.rows[0];
+  assert.equal(st1.approve_amount, 36400);
+  assert.equal(st1.cancel_amount, 0);
+  assert.equal(st1.tx_amount, 36400);
+  const st2 = (await call('GET', `/settlements/summary?date=2031-06-02&corporation_id=${corp.id}`)).body.rows[0];
+  assert.equal(st2.approve_amount, 210000);
+  assert.equal(st2.cancel_count, 1);
+  assert.equal(st2.cancel_amount, 8900);
+  assert.equal(st2.tx_amount, 201100);
+  // 승인 없이 취소만 있는 날 → 차감 이월
+  const cxOnly = await send(key, { notification_id: 'C-003', transactions: [{ type: 'CANCEL', original_approval_no: 'A3', cancelled_at: '2031-06-05 09:00:00' }] });
+  assert.equal(cxOnly.body.cancelled, 1);
+  const st5 = (await call('GET', `/settlements/summary?date=2031-06-05&corporation_id=${corp.id}`)).body.rows[0];
+  assert.equal(st5.tx_amount, -23000);
+  assert.equal(st5.status, 'CARRY');
+  assert.equal(st5.carry_amount, 23000);
+  assert.equal((await call('POST', '/settlements/bulk', { tx_date: '2031-06-05', corporation_id: corp.id })).status, 400);
+
+  // 입력 합계는 순액 (36,400 - 8,900 - 23,000)
   const rec61 = (await call('GET', `/records?corporation_id=${corp.id}&from=2031-06-01&to=2031-06-01`)).body.rows[0];
-  assert.equal(rec61.total_amount, 27500);
-  assert.equal(rec61.tx_count, 2);
+  assert.equal(rec61.total_amount, 4500);
+  assert.equal(rec61.tx_count, 1);
 
   // 키 폐기 → 인증 실패
   await call('DELETE', `/corporations/${corp.id}/api-key`);

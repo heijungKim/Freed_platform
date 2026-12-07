@@ -24,13 +24,14 @@ const nowStr = () => {
 };
 
 /** 정산 상태: 거래금액 vs 지급금액 */
-export function settleStatus(txAmount, paid, settleDate) {
+export function settleStatus(target, paid, settleDate) {
   if (paid === null || paid === undefined) {
-    if (!txAmount) return 'NONE';
+    if (!target) return 'NONE';
+    if (target < 0) return 'CARRY'; // 취소가 승인보다 많음 → 다음 정산에서 차감
     return settleDate > todayStr() ? 'SCHEDULED' : 'UNPAID';
   }
-  if (paid === txAmount) return 'PAID';
-  return paid < txAmount ? 'PARTIAL' : 'OVER';
+  if (paid === Math.max(0, target)) return 'PAID';
+  return paid < target ? 'PARTIAL' : 'OVER';
 }
 
 function range(q) {
@@ -41,66 +42,88 @@ function range(q) {
 }
 
 /** (거래일, 법인) 단위 정산 행 */
-function settlementRows({ from, to, corporation_id: corpId }) {
-  const cond = ['r.record_date BETWEEN ? AND ?'];
-  const params = [from, to];
-  if (corpId) { cond.push('r.corporation_id = ?'); params.push(corpId); }
-  const txs = db.prepare(`
+/**
+ * (거래일, 법인) 단위 정산 행
+ *  - 승인: 그날 거래 (배분된 입력은 충전 요청 기준, 관리 정리로 취소된 것 제외 / 배분 안 된 입력은 입력 합계)
+ *  - 취소: 그날 승인 취소된 금액 (취소일 기준)
+ *  - 정산 대상 = 승인 − 취소
+ */
+const LIVE_CR = "(c.status != 'CANCELLED' OR c.cancel_kind = 'APPROVAL_CANCEL')";
+export function settlementRows({ from, to, corporation_id: corpId }) {
+  const corpCond = corpId ? 'AND r.corporation_id = ?' : '';
+  const approvals = db.prepare(`
     SELECT r.record_date AS tx_date, r.corporation_id, c.name AS corporation_name,
-      SUM(r.tx_count) AS tx_count, SUM(r.total_amount) AS tx_amount, COUNT(*) AS entries,
-      GROUP_CONCAT(DISTINCT p.name) AS pg_names
-    FROM tx_records r JOIN corporations c ON c.id = r.corporation_id LEFT JOIN pgs p ON p.id = r.pg_id
-    WHERE ${cond.join(' AND ')}
-    GROUP BY r.record_date, r.corporation_id`).all(...params);
-
-  const sCond = ['s.tx_date BETWEEN ? AND ?'];
-  const sParams = [from, to];
-  if (corpId) { sCond.push('s.corporation_id = ?'); sParams.push(corpId); }
+      SUM(CASE WHEN EXISTS (SELECT 1 FROM charge_requests c WHERE c.record_id = r.id AND ${LIVE_CR})
+        THEN (SELECT COUNT(*) FROM charge_requests c WHERE c.record_id = r.id AND ${LIVE_CR}) ELSE r.tx_count END) AS approve_count,
+      SUM(CASE WHEN EXISTS (SELECT 1 FROM charge_requests c WHERE c.record_id = r.id AND ${LIVE_CR})
+        THEN (SELECT SUM(amount) FROM charge_requests c WHERE c.record_id = r.id AND ${LIVE_CR}) ELSE r.total_amount END) AS approve_amount,
+      COUNT(*) AS entries
+    FROM tx_records r JOIN corporations c ON c.id = r.corporation_id
+    WHERE r.record_date BETWEEN ? AND ? ${corpCond}
+    GROUP BY r.record_date, r.corporation_id`).all(...(corpId ? [from, to, corpId] : [from, to]));
+  const cancels = db.prepare(`
+    SELECT substr(cr.cancelled_at, 1, 10) AS tx_date, cr.corporation_id, c.name AS corporation_name,
+      COUNT(*) AS cancel_count, SUM(cr.amount) AS cancel_amount
+    FROM charge_requests cr JOIN corporations c ON c.id = cr.corporation_id
+    WHERE cr.cancel_kind = 'APPROVAL_CANCEL' AND substr(cr.cancelled_at, 1, 10) BETWEEN ? AND ? ${corpId ? 'AND cr.corporation_id = ?' : ''}
+    GROUP BY tx_date, cr.corporation_id`).all(...(corpId ? [from, to, corpId] : [from, to]));
   const sets = db.prepare(`
     SELECT s.*, c.name AS corporation_name, u.name AS created_by_name
     FROM settlements s JOIN corporations c ON c.id = s.corporation_id LEFT JOIN users u ON u.id = s.created_by
-    WHERE ${sCond.join(' AND ')}`).all(...sParams);
+    WHERE s.tx_date BETWEEN ? AND ? ${corpId ? 'AND s.corporation_id = ?' : ''}`).all(...(corpId ? [from, to, corpId] : [from, to]));
 
   const map = new Map();
-  const key = (d, c) => `${d}|${c}`;
-  for (const t of txs) {
-    map.set(key(t.tx_date, t.corporation_id), { ...t, settlement: null });
-  }
-  for (const s of sets) {
-    const k = key(s.tx_date, s.corporation_id);
-    const row = map.get(k) || {
-      tx_date: s.tx_date, corporation_id: s.corporation_id, corporation_name: s.corporation_name,
-      tx_count: 0, tx_amount: 0, entries: 0, pg_names: null,
-    };
-    row.settlement = s;
-    map.set(k, row);
-  }
+  const get = (d, cId, name) => {
+    const k = `${d}|${cId}`;
+    if (!map.has(k)) {
+      map.set(k, { tx_date: d, corporation_id: cId, corporation_name: name,
+        approve_count: 0, approve_amount: 0, cancel_count: 0, cancel_amount: 0, entries: 0, settlement: null });
+    }
+    return map.get(k);
+  };
+  for (const a of approvals) Object.assign(get(a.tx_date, a.corporation_id, a.corporation_name), {
+    approve_count: a.approve_count || 0, approve_amount: a.approve_amount || 0, entries: a.entries });
+  for (const c of cancels) Object.assign(get(c.tx_date, c.corporation_id, c.corporation_name), {
+    cancel_count: c.cancel_count, cancel_amount: c.cancel_amount });
+  for (const st of sets) get(st.tx_date, st.corporation_id, st.corporation_name).settlement = st;
+
   return [...map.values()].map((r) => {
     const settleDate = addDays(r.tx_date, 1);
+    const target = r.approve_amount - r.cancel_amount; // 정산 대상 (순액)
     const paid = r.settlement ? r.settlement.paid_amount : null;
     return {
       id: `${r.tx_date}-${r.corporation_id}`,
       ...r,
+      tx_count: r.approve_count,
+      tx_amount: target,
       settle_date: settleDate,
       settlement_id: r.settlement?.id ?? null,
       paid_amount: paid ?? 0,
       paid_at: r.settlement?.paid_at ?? null,
       memo: r.settlement?.memo ?? null,
       created_by_name: r.settlement?.created_by_name ?? null,
-      unpaid_amount: Math.max(0, r.tx_amount - (paid ?? 0)),
-      diff: (paid ?? 0) - r.tx_amount,
-      status: settleStatus(r.tx_amount, paid, settleDate),
+      unpaid_amount: Math.max(0, target - (paid ?? 0)),
+      carry_amount: target < 0 ? -target : 0,
+      diff: (paid ?? 0) - target,
+      status: settleStatus(target, paid, settleDate),
     };
-  }).sort((a, b) => (a.tx_date === b.tx_date ? b.tx_amount - a.tx_amount : b.tx_date.localeCompare(a.tx_date)));
+  }).filter((r) => r.approve_count || r.cancel_count || r.settlement_id)
+    .sort((a, b) => (a.tx_date === b.tx_date ? b.approve_amount - a.approve_amount : b.tx_date.localeCompare(a.tx_date)));
 }
 
 function summarize(rows) {
-  const s = { tx_count: 0, tx_amount: 0, paid_amount: 0, unpaid_amount: 0, corporations: 0, paid_corporations: 0, unpaid_corporations: 0 };
+  const s = { tx_count: 0, tx_amount: 0, approve_count: 0, approve_amount: 0, cancel_count: 0, cancel_amount: 0,
+    paid_amount: 0, unpaid_amount: 0, carry_amount: 0, corporations: 0, paid_corporations: 0, unpaid_corporations: 0 };
   for (const r of rows) {
     s.tx_count += r.tx_count;
     s.tx_amount += r.tx_amount;
+    s.approve_count += r.approve_count;
+    s.approve_amount += r.approve_amount;
+    s.cancel_count += r.cancel_count;
+    s.cancel_amount += r.cancel_amount;
     s.paid_amount += r.paid_amount;
     s.unpaid_amount += r.unpaid_amount;
+    s.carry_amount += r.carry_amount;
     s.corporations += 1;
     if (r.status === 'PAID' || r.status === 'OVER') s.paid_corporations += 1;
     if (r.status === 'UNPAID' || r.status === 'PARTIAL' || r.status === 'SCHEDULED') s.unpaid_corporations += 1;
@@ -127,7 +150,7 @@ router.get('/daily', wrap((req, res) => {
   }
   const days = [...byDate.entries()].map(([date, list]) => {
     const s = summarize(list);
-    const status = list.every((r) => r.status === 'PAID' || r.status === 'NONE') ? 'PAID'
+    const status = list.every((r) => r.status === 'PAID' || r.status === 'NONE' || r.status === 'CARRY') ? (list.some((r) => r.status === 'PAID') ? 'PAID' : list.some((r) => r.status === 'CARRY') ? 'CARRY' : 'NONE')
       : list.some((r) => r.status === 'UNPAID' || r.status === 'PARTIAL') ? (s.paid_amount ? 'PARTIAL' : 'UNPAID')
         : list.some((r) => r.status === 'OVER') ? 'OVER' : 'SCHEDULED';
     return { id: date, tx_date: date, settle_date: addDays(date, 1), ...s, status };
@@ -146,17 +169,18 @@ router.get('/', wrap((req, res) => {
 router.get('/export.csv', wrap((req, res) => {
   const { from, to } = range(req.query);
   const rows = settlementRows({ from, to, corporation_id: req.query.corporation_id });
-  const ST = { PAID: '정산완료', PARTIAL: '부분정산', OVER: '초과정산', UNPAID: '미정산', SCHEDULED: '정산예정', NONE: '-' };
-  const header = ['거래일', '정산일', '법인', '거래건수', '거래금액', '정산금액', '미정산금액', '상태', '지급일시', '메모'];
-  const lines = rows.map((r) => [r.tx_date, r.settle_date, r.corporation_name, r.tx_count, r.tx_amount, r.paid_amount,
-    r.unpaid_amount, ST[r.status], r.paid_at, r.memo].map(csvEscape).join(','));
+  const ST = { PAID: '정산완료', PARTIAL: '부분정산', OVER: '초과정산', UNPAID: '미정산', SCHEDULED: '정산예정', CARRY: '차감이월', NONE: '-' };
+  const header = ['거래일', '정산일', '법인', '승인건수', '승인금액', '취소건수', '취소금액', '정산대상(순액)', '정산금액', '미정산금액', '상태', '지급일시', '메모'];
+  const lines = rows.map((r) => [r.tx_date, r.settle_date, r.corporation_name, r.approve_count, r.approve_amount, r.cancel_count,
+    r.cancel_amount, r.tx_amount, r.paid_amount, r.unpaid_amount, ST[r.status], r.paid_at, r.memo].map(csvEscape).join(','));
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="settlements_${from}_${to}.csv"`);
   res.send('﻿' + [header.join(','), ...lines].join('\r\n'));
 }));
 
 function txAmountOf(corpId, date) {
-  return db.prepare('SELECT COALESCE(SUM(total_amount),0) a FROM tx_records WHERE corporation_id = ? AND record_date = ?').get(corpId, date).a;
+  const row = settlementRows({ from: date, to: date, corporation_id: corpId })[0];
+  return row ? Math.max(0, row.tx_amount) : 0;
 }
 
 /** 정산 처리 (없으면 생성, 있으면 수정). paid_amount 미입력 시 거래 금액 전액 */
@@ -185,7 +209,8 @@ router.post('/', wrap((req, res) => {
 router.post('/bulk', wrap((req, res) => {
   const date = dateParam(req.body?.tx_date, '거래일');
   if (!date) throw bad('거래일을 입력해 주세요.');
-  const targets = settlementRows({ from: date, to: date, corporation_id: req.body?.corporation_id }).filter((r) => r.status === 'UNPAID' || r.status === 'SCHEDULED' || r.status === 'PARTIAL');
+  const targets = settlementRows({ from: date, to: date, corporation_id: req.body?.corporation_id })
+    .filter((r) => (r.status === 'UNPAID' || r.status === 'SCHEDULED' || r.status === 'PARTIAL') && r.tx_amount > 0);
   if (!targets.length) throw bad('정산할 대상이 없습니다.');
   const paidAt = nowStr();
   tx(() => {

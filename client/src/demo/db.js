@@ -7,7 +7,7 @@ import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import { SCHEMA, migrate, migrateData } from '../../../server/schema.js';
 import { pickMerchant } from '../../../server/merchants.js';
 
-const STORAGE_KEY = 'freed-erp-demo-db-v8';
+const STORAGE_KEY = 'freed-erp-demo-db-v9';
 let raw = null; // sql.js Database
 let dirty = false;
 

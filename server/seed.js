@@ -5,6 +5,7 @@ import { generateCardNo } from './routes/cards.js';
 import { newApprovalNo } from './ledger.js';
 import { allocateRecord, cancelApproval } from './allocation.js';
 import { issueApiKey } from './apikeys.js';
+import { settlementRows } from './routes/settlements.js';
 
 /** 사용자가 한 명도 없으면 기본 최고 관리자 계정을 생성 */
 export function ensureAdmin() {
@@ -193,8 +194,10 @@ export function seedDemo() {
 
     // 정산 데모: 그저께까지는 D+1 오전에 전액 정산, 어제 거래는 일부 법인만 정산 (나머지 미정산)
     const yesterday = fmtDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
-    const toSettle = db.prepare(`SELECT corporation_id, record_date, SUM(total_amount) amt FROM tx_records
-      WHERE record_date <= ? GROUP BY corporation_id, record_date`).all(yesterday);
+    // 정산 대상 = 그날 승인 − 그날 취소 (정산 화면과 같은 계산)
+    const toSettle = settlementRows({ from: '2000-01-01', to: yesterday })
+      .filter((r) => r.tx_amount > 0)
+      .map((r) => ({ corporation_id: r.corporation_id, record_date: r.tx_date, amt: r.tx_amount }));
     const setIns = db.prepare(`INSERT INTO settlements (corporation_id, tx_date, paid_amount, paid_at, memo)
       VALUES (?, ?, ?, ?, ?)`);
     for (const t of toSettle) {
